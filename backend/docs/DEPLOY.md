@@ -1,103 +1,81 @@
-# Deploying the API to EC2
+# Deploying the API to AWS
 
-The API runs as a systemd service on port 8080, on a small Amazon Linux 2023
-instance. Deploys go through S3 and SSM Run Command, so they don't need SSH
-(PRD section 13: remove SSH after setup). The same script works from a laptop
-and from the pipeline.
+**The team's deploy path is Dereck's infrastructure in [`infra/`](../../infra/README.md).**
+It creates the whole stack with CloudFormation and deploys the API on every push
+to `main` (`.github/workflows/deploy.yml`). This page explains how the API runs
+there, and what to check when something goes wrong.
+
+The standalone scripts in `backend/deploy/` are an **alternative** for a
+hand-built instance. Don't use them on the `infra/` stack: they install a second
+service and use different paths. See [the end of this page](#alternative-standalone-scripts-backenddeploy).
+
+## How the API runs on the `infra/` stack
 
 ```
-deploy.sh (laptop/CI)                       EC2 instance (SSM agent, as root)
-  git archive backend/ db/  ──► S3 artifacts bucket
-  aws ssm send-command ───────────────────►  download artifact
-                                             remote-install.sh:
-                                               releases/<version>/  npm ci --omit=dev
-                                               [python3 db/dbtool.py migrate if RUN_MIGRATIONS=1]
-                                               current -> releases/<version>
-                                               systemctl restart food-rescue-api
-                                               GET /health  (rolls back if it fails)
+browser ──HTTP──► EC2 nginx :80 ── /api/* (prefix removed) ──► Node API on 127.0.0.1:8080 ──► RDS (private)
 ```
 
-## What infrastructure needs to provide (Dereck)
-
-| Resource | Requirement |
+| What | Where |
 |---|---|
-| EC2 instance | Amazon Linux 2023, tags `Project=food-rescue-network`, `Role=api` (or pass `INSTANCE_IDS`). SSM agent (preinstalled on AL2023). |
-| Instance profile | `AmazonSSMManagedInstanceCore`; `s3:GetObject` on `arn:aws:s3:::<artifacts-bucket>/backend/*`; `ssm:GetParameter` on `arn:aws:ssm:<region>:<acct>:parameter/frn/db/app-password`; `kms:Decrypt` for that SecureString (the default `aws/ssm` key needs no extra grant); `sns:Publish` on the reservation topic, if SNS is used. |
-| Database | RDS PostgreSQL 16 (integration-notes section 1). The API uses **its own DB user**, not the RDS master user; its password is the SecureString `/frn/db/app-password`. That user needs `SELECT, INSERT, UPDATE` on `locations`, `users`, `listings`, `reservations`, `SELECT` on the views, and `USAGE` on the identity sequences. If it also runs migrations, it needs to own the schema objects. |
-| Security groups | API SG: inbound TCP **8080** from where the demo runs (no SSH after setup). RDS SG: inbound 5432 **only from the API SG** (and the Lambda SG, which Krishna's script adds). |
-| Outbound internet from EC2 | Needed for `npm ci` (npm registry), the Node/pg8000 installs, and the SSM/S3 endpoints. A public subnet with a public IP avoids a NAT Gateway (PRD cost note). |
-| Artifacts bucket | Private S3 bucket, e.g. `frn-artifacts-<account-id>`; a lifecycle rule expiring `backend/releases/` after ~14 days keeps it small. |
-| CloudWatch agent | Tail `/var/log/food-rescue/api.log` (one JSON object per line) into a log group such as `/frn/api`, with short retention (e.g. 7 days). |
-| Deployer identity (CLI user/CI role) | `s3:PutObject` on `<artifacts-bucket>/backend/*`; `ec2:DescribeInstances`; `ssm:SendCommand` on the `AWS-RunShellScript` document and on instances tagged `Project=food-rescue-network`; `ssm:GetCommandInvocation`. |
-| Frontend | Build with `VITE_API_BASE_URL=http://<ec2-public-dns>:8080`, and put the S3 website origin in `CORS_ORIGINS`. |
+| Public base URL | Stack output `ApiBaseUrl`, i.e. `http://<ec2-public-dns>/api`. Health check: `<ApiBaseUrl>/health`. The frontend is built with `VITE_API_BASE_URL=<ApiBaseUrl>`. Port 8080 is not open to the internet. |
+| Deploy | Push to `main`, then GitHub Actions `deploy.yml` runs `scripts/infra/release.py`: source archive to S3, then SSM Run Command, then `infra/ec2/setup.sh`. By hand: `bash scripts/infra/deploy.sh`, which deploys the whole stack, including the API. No SSH. |
+| Install and start | `setup.sh` calls `backend/install.sh` (`npm ci --omit=dev`, as user `frn`), then systemd `frn-api.service` runs `backend/start.sh` (`exec node src/server.js`). |
+| Health check and rollback | `setup.sh` waits for `http://127.0.0.1:8080/health` (which also checks the database). If it doesn't come up healthy, the previous release is restored and the pipeline fails. |
+| Database migrations | Run on every deploy by `infra/ec2/database.py bootstrap` (`db/dbtool.py migrate` as the RDS admin). Deploys never seed demo data. |
+| Configuration | A root-only loader (`frn-db-env.service`) writes `/run/frn/api.env`: the `DB_*` variables with `DB_USER=frn_app`, `DB_SSL=verify` and `DB_SSL_CA`, plus `HOST=127.0.0.1`, `PORT=8080`, `CORS_ORIGINS=<FrontendUrl>`, `AWS_REGION` and `NODE_ENV=production`. These are the same names `src/config.js` reads; no code change was needed. |
+| Database login | `frn_app`, password in SSM `/frn/db/app-password`. It can read and write the four tables and read the two views, but it **can't** migrate, `TRUNCATE` or seed. That needs the RDS admin user (`frn_admin`, whose password is in Secrets Manager). |
+| CORS | nginx answers preflight requests and sets the CORS headers for the exact frontend origin. The API's own CORS check uses the same origin. |
+| Logs | `/var/log/frn/api.log` (one JSON line per request), shipped to CloudWatch log group `/food-rescue-network/api` with 7-day retention. |
+| Releases | `/opt/frn/releases/<digest>.*`, with `/opt/frn/current` pointing at the live one; the five newest are kept. |
 
-## First-time instance setup
+**SNS notifications are off on this stack.** `frn-api.service` blocks the
+instance metadata service, so the API has no AWS credentials and
+`SNS_TOPIC_ARN` isn't set. Reservations still work; the API logs
+`notification_skipped`. Turning SNS on would need an infra change, so ask
+Dereck first.
 
-Run `deploy/bootstrap-ec2.sh` as root once, either as EC2 user data or via SSM:
-
-```bash
-sudo AWS_REGION=us-east-1 DB_HOST=<rds-endpoint> DB_USER=<api db user> \
-     CORS_ORIGINS=http://<frontend-bucket>.s3-website-us-east-1.amazonaws.com \
-     bash bootstrap-ec2.sh
-```
-
-Optional: `DB_NAME` (default `foodrescue`), `DB_PASSWORD_SSM_PARAM` (default
-`/frn/db/app-password`), `PORT` (default 8080).
-
-The script installs:
-
-- Node.js 24 (checksum checked)
-- Python `pg8000`, for `db/dbtool.py`
-- the `foodrescue` service user, `/opt/food-rescue-api` and `/var/log/food-rescue`
-- the RDS CA bundle, so the API uses `DB_SSL=verify`
-- the non-secret service environment `/etc/food-rescue-api/env`
-
-## Deploy
+### Operate
 
 ```bash
-export AWS_REGION=us-east-1 ARTIFACT_BUCKET=frn-artifacts-<account-id>
-backend/deploy/deploy.sh                                  # test, package, upload, install, health-check
-RUN_MIGRATIONS=1 backend/deploy/deploy.sh                 # first deploy, or after a new db/migrations file
-API_URL=http://<ec2-public-dns>:8080 backend/deploy/deploy.sh   # also check /health from outside
+API=http://<ec2-public-dns>/api            # stack output ApiBaseUrl
+curl "$API/health"
+
+# Shell on the instance without SSH (needs the Session Manager plugin)
+aws ssm start-session --target <ApiInstanceId>
+sudo systemctl status frn-api --no-pager
+sudo tail -n 50 /var/log/frn/api.log
+
+# CloudWatch
+aws logs tail /food-rescue-network/api --follow --since 15m
+aws logs filter-log-events --log-group-name /food-rescue-network/api --filter-pattern '{ $.level = "error" }'
 ```
 
-Only **committed** files are deployed (`git archive HEAD`), so a stray `.env`
-can't ship. `RUN_MIGRATIONS=1` runs `python3 db/dbtool.py migrate` on the
-instance, because RDS is private. The script fetches the password from SSM only
-for that command. Seeding isn't part of deploy. To load or reset demo data
-(**wipes all rows**), see `db/README.md` "On AWS"; `dbtool.py` is already on the
-instance under `/opt/food-rescue-api/current/db/`.
+Roll back by reverting the commit on `main`, which deploys the previous code.
+Migrations aren't rolled back, so new migrations must also work with the
+previous release of the API.
 
-### From a pipeline
+## Alternative: standalone scripts (`backend/deploy/`)
 
-In GitHub Actions on push to `main`: configure AWS credentials through OIDC (no
-long-lived keys), set up Node 24, then run `backend/deploy/deploy.sh` with
-`ARTIFACT_BUCKET` and `AWS_REGION` as repository variables. In CodeBuild, use
-the same command in `buildspec.yml`. The script exits non-zero when tests, the
-deploy or the health check fail, so the pipeline shows the failure.
+Use these only on an instance you set up by hand, **not** on the `infra/` stack.
+`bootstrap-ec2.sh` and `remote-install.sh` refuse to run on an `infra/` instance
+(one with `/etc/frn/config.json`).
 
-## Operate
+They install the service `food-rescue-api` under `/opt/food-rescue-api`, listen
+directly on port 8080, and take their settings from `/etc/food-rescue-api/env`.
 
 ```bash
-curl http://<ec2-public-dns>:8080/health
+# Once, as root on the instance (EC2 user data or SSM)
+sudo AWS_REGION=us-east-1 DB_HOST=<rds-endpoint> DB_USER=<app db user> \
+     CORS_ORIGINS=http://<frontend-site> bash backend/deploy/bootstrap-ec2.sh
 
-# Service status / recent logs on the instance (via SSM)
-aws ssm send-command --document-name AWS-RunShellScript --instance-ids i-0123... \
-  --parameters commands='["systemctl status food-rescue-api --no-pager","tail -n 50 /var/log/food-rescue/api.log"]'
-
-# CloudWatch Logs (after the agent is set up)
-aws logs tail /frn/api --follow --since 15m
-aws logs filter-log-events --log-group-name /frn/api --filter-pattern '{ $.level = "error" }'
-
-# Roll back by redeploying an earlier commit
-git checkout <older-sha> && backend/deploy/deploy.sh && git checkout main
+# Each deploy, from your machine: test, package committed files, upload, install via SSM, health check
+export AWS_REGION=us-east-1 ARTIFACT_BUCKET=<private artifacts bucket>
+backend/deploy/deploy.sh
+RUN_MIGRATIONS=1 backend/deploy/deploy.sh      # also runs db/dbtool.py migrate on the instance
 ```
 
-## Clean up
-
-Teardown belongs to Dereck's cleanup runbook. The API itself leaves only the
-artifacts under `s3://<artifacts-bucket>/backend/`:
-
-```bash
-aws s3 rm "s3://$ARTIFACT_BUCKET/backend/" --recursive
-```
+The scripts need:
+- **On the instance:** tags `Project=food-rescue-network` and `Role=api`, or set `INSTANCE_IDS`.
+- **Instance profile:** `AmazonSSMManagedInstanceCore`, `s3:GetObject` on `<bucket>/backend/*`, and `ssm:GetParameter` on `/frn/db/app-password`.
+- **Security group:** inbound TCP 8080.
+- **Deployer:** `s3:PutObject`, `ec2:DescribeInstances`, `ssm:SendCommand` and `ssm:GetCommandInvocation`.

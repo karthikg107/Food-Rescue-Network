@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# ALTERNATIVE deploy path (see backend/docs/DEPLOY.md); refuses to run on an infra/ instance.
 # Runs ON the EC2 instance (as root, via SSM Run Command, started by deploy.sh).
 # Installs a release artifact, switches the "current" symlink, restarts the
 # service and health-checks it. If the health check fails, it rolls back to the
@@ -17,6 +18,11 @@ KEEP_RELEASES=5
 [[ "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad version string" >&2; exit 1; }
 
 log() { echo "[remote-install] $*"; }
+# The team's deploy path is infra/ (Dereck). Never mix the two on one instance.
+if [[ -f /etc/frn/config.json ]]; then
+  echo "This instance is managed by infra/ (found /etc/frn/config.json). Deploy with infra/, not backend/deploy/." >&2
+  exit 1
+fi
 [[ -f /etc/food-rescue-api/env ]] || { echo "instance not bootstrapped; run bootstrap-ec2.sh first" >&2; exit 1; }
 PORT="$(grep -E '^PORT=' /etc/food-rescue-api/env | cut -d= -f2)"; PORT="${PORT:-8080}"
 

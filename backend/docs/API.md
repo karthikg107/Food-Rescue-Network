@@ -9,7 +9,8 @@ This is the backend's implementation of the team contract:
 If this file and those disagree, the contract wins. Fix whichever is wrong in
 a PR, with the other owners as reviewers.
 
-Base URL: `http://localhost:8080` locally; `http://<ec2-public-dns>:8080` on AWS.
+Base URL: `http://localhost:8080` locally. On AWS it's the stack output `ApiBaseUrl`,
+`http://<ec2-public-dns>/api`: nginx removes the `/api` prefix before passing requests on, so the paths below are unchanged.
 JSON in camelCase. IDs are JSON numbers. Timestamps are UTC ISO-8601 (`2026-12-05T18:30:00.000Z`).
 Successful responses are the bare object or array, with no wrapper.
 
@@ -114,3 +115,7 @@ After a reservation commits, the API publishes a short message to SNS if
 `SNS_TOPIC_ARN` is set. The message contains listing details only, no recipient
 data. A failed publish is logged and never fails the reservation. The expiry
 Lambda can't reach SNS, so this is the project's only notification path.
+
+On the `infra/` stack this is currently **off**: the API service has no AWS
+credentials (by design) and `SNS_TOPIC_ARN` isn't set, so the API logs
+`notification_skipped`. See `DEPLOY.md`.
