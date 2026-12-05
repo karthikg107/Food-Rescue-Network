@@ -69,7 +69,7 @@ step "Expiry Lambda unit tests"
 py python lambda/expiry/tests/test_handler.py
 
 step "Backend: install and run the API test suite"
-node 'cd /tmp/w/backend && npm ci --no-audit --no-fund --loglevel=error && npm test 2>&1 | tail -n 12'
+node 'cd /tmp/w/backend && npm ci --no-audit --no-fund --loglevel=error && node --test --test-concurrency=1 'test/*.test.js' 2>&1 | tail -n 12'
 
 step "Backend: start the API on the seeded database"
 node "cd /tmp/w/backend && (DB_HOST=$DB DB_PORT=5432 DB_NAME=foodrescue DB_USER=foodrescue \
