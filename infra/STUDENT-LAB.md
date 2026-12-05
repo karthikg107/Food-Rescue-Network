@@ -65,6 +65,8 @@ uses SSM to bootstrap EC2 and the database, deploys the separate expiry stack,
 publishes the frontend, then checks the public site, deep links, API/database
 health, CORS and Lambda connectivity. It does not erase or reseed database data.
 Krishna's seed remains an explicit presentation setup step from `docs/demo-checklist.md`.
+On EC2, `db/run_as_admin_on_ec2.py` automatically reads the student administrator
+password from SSM, so the existing demo reset commands work in either mode.
 
 ## Credentials and IAM
 

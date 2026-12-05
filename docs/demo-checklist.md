@@ -60,7 +60,7 @@ Expected right after seeding:
 | A7b | Admin endpoint protected | `GET /admin/impact` as user 4 | 403 | ☐ |
 | A8 | Push triggers pipeline deploy | push a one-line UI change to `main` | pipeline/build log shows success; change is live | ☐ |
 | A9 | Logs in CloudWatch | `scripts/expiry/logs.sh 1h`; API log group in console/CLI | `expiry_run` JSON lines; API request/error lines, no passwords/tokens | ☐ |
-| A10 | Cleanup removes billable resources | `scripts/expiry/teardown.sh` + Dereck's teardown; then the verify commands below | nothing tagged `Project=food-rescue-network` remains | ☐ |
+| A10 | Cleanup removes billable resources | `bash scripts/infra/teardown.sh` (handles standard/student expiry safely); then the verify commands below | nothing tagged `Project=food-rescue-network` remains | ☐ |
 
 A3b example (bash):
 ```bash

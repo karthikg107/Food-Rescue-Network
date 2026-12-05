@@ -2,8 +2,9 @@
 
 Why: the API's own database role (frn_app) can read and write the app tables but
 cannot TRUNCATE them or touch expiry_runs, so `dbtool.py seed` (which reloads the
-demo data) must run as the administrator. RDS keeps that password in Secrets
-Manager; this script fetches it with the instance role and passes it to dbtool.py
+demo data) must run as the administrator. The password is in Secrets Manager for
+standard accounts or SSM SecureString for student labs. This script fetches it
+with the instance role and passes it to dbtool.py
 through the environment only, so it never appears on screen, in shell history or
 in a file.
 
@@ -28,8 +29,13 @@ CA_BUNDLE = os.environ.get("FRN_DB_SSL_CA", "/etc/frn/global-bundle.pem")
 DBTOOL = Path(__file__).resolve().with_name("dbtool.py")
 
 
-def admin_environment(settings, secrets_client):
-    secret = json.loads(secrets_client.get_secret_value(SecretId=settings["DatabaseSecretArn"])["SecretString"])
+def admin_environment(settings, secrets_client=None, ssm_client=None):
+    if settings.get("DeploymentMode") == "student":
+        secret = {"username": "frn_admin", "password": ssm_client.get_parameter(
+            Name=settings["MasterPasswordParameter"], WithDecryption=True
+        )["Parameter"]["Value"]}
+    else:
+        secret = json.loads(secrets_client.get_secret_value(SecretId=settings["DatabaseSecretArn"])["SecretString"])
     return {
         "DB_HOST": settings["DatabaseHost"],
         "DB_PORT": "5432",
@@ -51,8 +57,12 @@ def main(argv):
     import boto3  # in /opt/frn/infra-venv
 
     settings = json.loads(CONFIG.read_text())
-    secrets_client = boto3.Session(region_name=settings["Region"]).client("secretsmanager")
-    env = {**os.environ, **admin_environment(settings, secrets_client)}
+    session = boto3.Session(region_name=settings["Region"])
+    if settings.get("DeploymentMode") == "student":
+        database_env = admin_environment(settings, ssm_client=session.client("ssm"))
+    else:
+        database_env = admin_environment(settings, secrets_client=session.client("secretsmanager"))
+    env = {**os.environ, **database_env}
     return subprocess.run([sys.executable, str(DBTOOL), *argv], env=env, check=False).returncode
 
 

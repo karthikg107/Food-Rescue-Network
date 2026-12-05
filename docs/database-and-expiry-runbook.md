@@ -7,17 +7,28 @@ removed from a terminal, plus short talking points for the presentation (PRD §1
 It builds on Dereck's stack ([`infra/README.md`](../infra/README.md)); picture of
 the whole system: [architecture.md](architecture.md).
 
+**Student sandbox:** follow [`infra/STUDENT-LAB.md`](../infra/STUDENT-LAB.md) for
+the provided account. It reuses LabRole, uses SSM for the administrator password,
+and uses a dedicated password for the same restricted expiry DB role. The admin
+helper below supports both modes. Initial deployment and GitHub deployment remain
+disabled until usage is explicitly authorized. The sandbox deletes everything at
+session end; this differs from a persistent Learner Lab.
+
 ## What the infrastructure deployment already does
 
 `bash scripts/infra/deploy.sh` (Dereck, first deployment) and the **Deploy to AWS**
 workflow (every push to `main`) already:
 
-- create RDS PostgreSQL 16 **`food-rescue-network-db`** in private subnets, with IAM
-  database authentication on and the admin password generated into Secrets Manager;
+- create RDS PostgreSQL 16 **`food-rescue-network-db`** in private subnets (IAM
+  database authentication and Secrets Manager in standard mode; SSM passwords in student mode);
 - apply `db/migrations` as the admin (so V003 can create the `expiry_lambda` login);
 - create the API's limited role `frn_app` (password in SSM `/frn/db/app-password`);
 - run `scripts/expiry/package.sh` and `scripts/expiry/deploy.sh` with the stack's
   `DatabaseInstanceId` and private subnets (the workflow later only updates the code).
+
+Student mode uses `scripts/infra/student.py expiry` and the separate CloudFormation
+expiry stack instead of the standard role-creating expiry deploy script. The
+pipeline also verifies public HTTP/CORS and Lambda database connectivity.
 
 They **never load demo data**. That, the demo-day schedule and the checks are yours.
 
@@ -40,7 +51,8 @@ They need the AWS CLI signed in (`aws sts get-caller-identity` works). Never pas
 RDS is private, so this runs **on the EC2 instance**, through Systems Manager (no SSH).
 The demo reset needs the admin login: `frn_app` cannot `TRUNCATE` tables or touch
 `expiry_runs`. `db/run_as_admin_on_ec2.py` fetches the admin password from Secrets
-Manager with the instance role and passes it to `dbtool.py` without ever showing it.
+Manager (standard) or SSM SecureString (student) with the instance role and passes
+it to `dbtool.py` without ever showing it.
 
 ```bash
 aws ssm start-session --target <ApiInstanceId>     # needs the Session Manager plugin
@@ -110,6 +122,10 @@ request bodies or passwords.
 `scripts/expiry/teardown.sh --yes` for the expiry resources. To remove only the
 expiry job, run `scripts/expiry/teardown.sh` yourself; it deletes only the names above.
 
+In student mode, **use the infrastructure teardown**, which deletes the student
+expiry stack and preserves the school's shared LabRole/LabInstanceProfile. Do not
+run the standard role-deleting expiry teardown against the lab deployment.
+
 ## Troubleshooting
 
 | Symptom | Cause / fix |
@@ -132,10 +148,12 @@ expiry job, run `scripts/expiry/teardown.sh` yourself; it deletes only the names
 - **Expiry:** EventBridge invokes a small Python Lambda every 5 minutes. One `UPDATE` sets
   `EXPIRED` only on ACTIVE/FULLY_RESERVED listings past their deadline, so running it twice
   changes nothing (idempotent). Each run is logged to CloudWatch and recorded in `expiry_runs`.
-- **Least privilege:** the database is private. The Lambda has no password: it gets a
-  15-minute IAM token and signs in as `expiry_lambda`, which may only read listings, change
-  their status and record runs. The API uses `frn_app` (app tables only); only the admin in
-  Secrets Manager can change the schema or reset the demo. No NAT gateway, so no extra cost.
+- **Database privileges:** the database is private. Standard Lambda uses an IAM
+  token; student Lambda uses a generated password because the shared LabRole
+  cannot be modified. Both use `expiry_lambda`, which may only read listings,
+  change their status and record runs. The API uses `frn_app` (app tables only);
+  only the administrator can migrate/reset data. No NAT gateway is required;
+  other AWS usage charges still apply.
 - **Everything is a script:** `dbtool.py` for schema and seed, `scripts/expiry/*.sh` to
   deploy, run, watch and tear down. `scripts/e2e-local.sh` and the CI check the whole flow
   before anything reaches AWS.

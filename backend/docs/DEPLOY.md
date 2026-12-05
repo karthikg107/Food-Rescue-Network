@@ -23,7 +23,7 @@ browser ──HTTP──► EC2 nginx :80 ── /api/* (prefix removed) ──�
 | Health check and rollback | `setup.sh` waits for `http://127.0.0.1:8080/health` (which also checks the database). If it doesn't come up healthy, the previous release is restored and the pipeline fails. |
 | Database migrations | Run on every deploy by `infra/ec2/database.py bootstrap` (`db/dbtool.py migrate` as the RDS admin). Deploys never seed demo data. |
 | Configuration | A root-only loader (`frn-db-env.service`) writes `/run/frn/api.env`: the `DB_*` variables with `DB_USER=frn_app`, `DB_SSL=verify` and `DB_SSL_CA`, plus `HOST=127.0.0.1`, `PORT=8080`, `CORS_ORIGINS=<FrontendUrl>`, `AWS_REGION` and `NODE_ENV=production`. These are the same names `src/config.js` reads; no code change was needed. |
-| Database login | `frn_app`, password in SSM `/frn/db/app-password`. It can read and write the four tables and read the two views, but it **can't** migrate, `TRUNCATE` or seed. That needs the RDS admin user (`frn_admin`, whose password is in Secrets Manager). |
+| Database login | `frn_app`, password in SSM `/frn/db/app-password`. It can read and write the four tables and read the two views, but it **can't** migrate, `TRUNCATE` or seed. That needs `frn_admin`, whose password is in Secrets Manager (standard) or SSM SecureString (student). |
 | CORS | nginx answers preflight requests and sets the CORS headers for the exact frontend origin. The API's own CORS check uses the same origin. |
 | Logs | `/var/log/frn/api.log` (one JSON line per request), shipped to CloudWatch log group `/food-rescue-network/api` with 7-day retention. |
 | Releases | `/opt/frn/releases/<digest>.*`, with `/opt/frn/current` pointing at the live one; the five newest are kept. |
