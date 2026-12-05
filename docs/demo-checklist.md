@@ -3,6 +3,10 @@
 Owner: Krishna. Run the whole list as a team before the presentation (PRD §15, shared responsibilities).
 API examples assume `API=http://<ec2-host>:<port>` and the demo auth header `X-Demo-User` (see integration-notes §3).
 
+**Before running it on AWS, run it locally:** `scripts/e2e-local.sh` (needs only Docker) automates
+§0 and A1–A7 against Postgres 16, the real API, the frontend's HTTP client and the expiry Lambda handler.
+A8–A10 need AWS and are manual.
+
 ## Demo accounts (all fictional)
 
 | id | user | role |

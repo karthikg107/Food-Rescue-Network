@@ -8,12 +8,15 @@ lambda/expiry/build/
 
 # Local config and secrets: never commit
 .env
+.env.*
 *.env
+!.env.example
 !*.env.example
 scripts/expiry/expiry.env
 
-# Node (backend)
+# Node
 node_modules/
+dist/
 backend/.local-pg/
 *.tgz
 .DS_Store
