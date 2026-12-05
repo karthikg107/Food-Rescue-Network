@@ -26,7 +26,7 @@ The frontend side lives in `frontend/src/api/types.ts` (shapes) and
 |---|---|---|---|
 | 1 | Add `providerName` to listings and `recipientName` to reservations (join `users.display_name`) | The dashboard and detail pages show who offered or reserved food | Frontend shows the demo account name, or `User #4` |
 | 2 | `GET /me/reservations` for the signed-in recipient: `(Reservation & { listing: Listing })[]`, newest first | The "My reservations" page, which recipients need to cancel (user story 3/PRD §7) | That page can't load |
-| 3 | `GET /listings?availableAt=<iso>`: listings whose window is open at that time (`pickup_start <= t < pickup_end`) | Students pick a time they can come; "ends before X" answers a different question | Browse falls back to location-only filtering. **DECIDE** with Krishna, whose recipe uses `pickup_end <= $2` |
+| 3 | `GET /listings?availableAt=<iso>`: listings whose window is open at that time (`pickup_start <= t < pickup_end`) | Students pick a time they can come; "ends before X" answers a different question | Browse falls back to location-only filtering. **Agreed** (Krishna): the window-open rule replaces the old `pickup_end <= $2` recipe in integration-notes §4 |
 | 4 | `PATCH /listings/{id}` accepts any of the `ListingInput` fields below and/or `{ "status": "CANCELLED" \| "COMPLETED" }` | Edit, cancel and complete buttons on the provider dashboard | Those buttons fail |
 | 5 | `DELETE /reservations/{id}` may return 200 or 204 | Either works; the frontend re-reads the list afterwards | n/a |
 | 6 | Handoff on a reservation that isn't `RESERVED` → `409 RESERVATION_NOT_OPEN` | integration-notes doesn't name this case yet | Any 409 message is shown |
