@@ -3,11 +3,21 @@ __pycache__/
 *.pyc
 .venv/
 
+# Node
+node_modules/
+dist/
+*.tgz
+
 # Build output
 lambda/expiry/build/
+backend/.local-pg/
 
 # Local config and secrets: never commit
 .env
+.env.*
 *.env
+!.env.example
 !*.env.example
 scripts/expiry/expiry.env
+
+.DS_Store
