@@ -1,0 +1,8 @@
+node_modules/
+.env
+.env.*
+!.env.example
+backend/.local-pg/
+dist/
+*.tgz
+.DS_Store
