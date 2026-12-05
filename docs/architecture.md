@@ -1,65 +1,66 @@
 # Architecture
 
 What runs where on AWS, for the demo's architecture step (PRD §10 and §17, step 6).
-One region, no NAT gateway, no load balancer, single-AZ database (PRD cost notes).
-Every resource is tagged `Project=food-rescue-network`.
+It matches Dereck's CloudFormation stack (`infra/stack.yaml`, details in
+[`infra/README.md`](../infra/README.md)). One region, no NAT gateway, no load balancer,
+single-AZ database (PRD cost notes). Every resource is tagged `Project=food-rescue-network`.
 
 ```mermaid
 flowchart LR
     user([Browser<br/>provider / recipient / admin])
-    dev([Team terminal<br/>git push, scripts])
+    gh([GitHub Actions<br/>checks on PRs, deploy on main])
 
     subgraph AWS["AWS (one region)"]
-        s3[("S3 static website<br/>frontend: React build")]
+        s3[("S3 static website<br/>React frontend")]
         subgraph VPC["VPC"]
             subgraph pub["Public subnet"]
-                ec2["EC2: Node.js API<br/>port 8080, systemd<br/>IAM instance profile"]
+                ec2["EC2 + Elastic IP<br/>nginx :80 /api → Node.js API 127.0.0.1:8080<br/>instance role, SSM, no SSH"]
             end
             subgraph priv["Private subnets"]
-                rds[("RDS PostgreSQL 16<br/>private, port 5432")]
+                rds[("RDS PostgreSQL 16<br/>food-rescue-network-db<br/>private, port 5432")]
                 lambda["Lambda frn-listing-expiry<br/>Python 3.13, IAM DB auth"]
             end
         end
-        eb["EventBridge rule<br/>frn-listing-expiry-schedule<br/>rate(5 minutes) / 1 min in demo"]
-        ssm["SSM Parameter Store<br/>/frn/db/app-password"]
-        cw["CloudWatch Logs<br/>/frn/api, /aws/lambda/frn-listing-expiry"]
-        sns["SNS (optional)<br/>reservation notice"]
-        art[("S3 artifacts bucket<br/>backend releases")]
+        eb["EventBridge rule<br/>frn-listing-expiry-schedule<br/>every 5 min (1 min in demo)"]
+        secrets["Secrets Manager: RDS admin<br/>SSM: /frn/db/app-password"]
+        cw["CloudWatch Logs + alarms<br/>/food-rescue-network/api<br/>/aws/lambda/frn-listing-expiry"]
+        sns["SNS alarm topic"]
+        art[("S3 artifacts bucket<br/>releases")]
     end
 
     user -->|HTTP| s3
-    user -->|"REST + X-Demo-User"| ec2
-    ec2 -->|SQL, own DB user| rds
-    ec2 -.->|reads password at start| ssm
-    ec2 -.->|after a reservation| sns
+    user -->|"REST /api + X-Demo-User"| ec2
+    ec2 -->|"SQL as frn_app"| rds
+    ec2 -.->|credentials at start| secrets
     eb -->|invokes| lambda
     lambda -->|"UPDATE listings → EXPIRED<br/>INSERT expiry_runs"| rds
-    ec2 -.->|request log| cw
+    ec2 -.->|logs| cw
     lambda -.->|expiry_run JSON line| cw
-    dev -->|frontend build + upload| s3
-    dev -->|"deploy.sh: package → S3 → SSM Run Command"| art
-    art --> ec2
+    cw -.->|alarm| sns
+    gh -->|"OIDC role: build + upload"| s3
+    gh -->|release archive| art
+    art -->|"SSM deploy: migrate, restart, /health"| ec2
 ```
 
 ## Who owns what
 
 | Component | What it does | Created / operated by | Owner |
 |---|---|---|---|
-| S3 website | Serves the React app (`frontend/`) | `frontend/scripts/deploy-frontend.sh` | Ashok (bucket: Dereck) |
-| EC2 + API | REST API, role checks, atomic reservations | `backend/deploy/bootstrap-ec2.sh`, `backend/deploy/deploy.sh` | Karthik (instance: Dereck) |
-| RDS PostgreSQL | Listings, reservations, users, locations; browse and impact views | Schema: `db/dbtool.py migrate` (from EC2). Instance: infra scripts | Krishna (instance: Dereck) |
-| Lambda + EventBridge | Marks past-deadline listings `EXPIRED`, every 5 minutes; idempotent | `scripts/expiry/deploy.sh`, `schedule.sh`, `invoke.sh`, `teardown.sh` | Krishna |
-| IAM | EC2 instance profile; Lambda role with `rds-db:connect` for `expiry_lambda` only | Infra scripts; Lambda role in `scripts/expiry/deploy.sh` | Dereck / Krishna |
-| SSM Parameter Store | API database password (SecureString), never in Git | Infra scripts | Dereck |
-| CloudWatch Logs | API request log, one `expiry_run` line per Lambda run | CloudWatch agent on EC2; Lambda log group from `scripts/expiry/deploy.sh` (7-day retention) | Dereck / Krishna |
-| GitHub Actions | Frontend, backend and integration checks on every PR (`docs/ci.md`) | `.github/workflows/ci.yml` | Ashok |
-| Deploy pipeline | Push to `main` → build → deploy (checklist A8) | To be added | Dereck |
+| CloudFormation stack | VPC, subnets, EC2, RDS, S3 buckets, roles, logs, alarms | `scripts/infra/deploy.sh`, `teardown.sh` | Dereck |
+| S3 website | Serves the React app (`frontend/`) | `frontend/scripts/deploy-frontend.sh` (called by the deploy) | Ashok |
+| EC2: nginx + API | CORS and `/api` proxy; REST API, role checks, atomic reservations | `infra/ec2/setup.sh` installs; `backend/install.sh`, `start.sh` run the API | Dereck (instance), Karthik (API) |
+| RDS PostgreSQL | Listings, reservations, users, locations; browse and impact views | Schema: `db/dbtool.py migrate` on every deploy. Demo data: `db/run_as_admin_on_ec2.py seed --yes` | Krishna (instance: Dereck) |
+| Lambda + EventBridge | Marks past-deadline listings `EXPIRED` every 5 minutes; idempotent | `scripts/expiry/deploy.sh` (called by the infra deploy), `schedule.sh`, `invoke.sh`, `logs.sh`, `teardown.sh` | Krishna |
+| IAM | EC2 instance role; GitHub OIDC deploy role; Lambda role with `rds-db:connect` for `expiry_lambda` only | Stack (EC2, deploy role); `scripts/expiry/deploy.sh` (Lambda role) | Dereck / Krishna |
+| Secrets | RDS admin password (Secrets Manager); API's `frn_app` password (SSM SecureString). Never in Git | Stack + `infra/ec2/database.py` | Dereck |
+| CloudWatch | API/nginx and deploy logs; `expiry_run` lines; alarms for EC2, RDS disk, Lambda errors → SNS | Stack + CloudWatch agent; Lambda log group from `scripts/expiry/deploy.sh` (7-day retention) | Dereck / Krishna |
+| GitHub Actions | Checks on every PR (`ci.yml`); deploy on push to `main` (`deploy.yml`) | `.github/workflows/` | Ashok (checks), Dereck (deploy) |
 
 ## Security choices worth saying out loud
 
 - **RDS is private.** Port 5432 accepts only the API's and the Lambda's security groups, never the internet.
-- **No passwords for the Lambda.** It signs in to Postgres with a short-lived IAM token as `expiry_lambda`, a role that can only read listings, change their `status`, and record runs (`db/migrations/V003`).
-- **No NAT gateway.** The Lambda needs only the database, so it sits in private subnets without internet access, and it doesn't call SNS.
-- **Secrets stay out of Git.** The API password lives in SSM Parameter Store; `.env` files are git-ignored.
-- **Deploys don't use SSH.** They go through S3 and SSM Run Command.
-- **Demo identity is not real login.** `X-Demo-User` picks a seeded account, so keep the demo environment controlled (PRD §13).
+- **Three database identities, least privilege.** The admin (Secrets Manager) applies migrations and resets demo data. `frn_app` (the API) can only use the app tables. `expiry_lambda` can only read listings, change their `status` and record runs (`db/migrations/V003`).
+- **No passwords for the Lambda.** It signs in with a short-lived IAM token.
+- **No NAT gateway.** The Lambda needs only the database, so it sits in private subnets without internet access.
+- **No SSH, no long-lived deploy keys.** Deploys go through SSM; GitHub gets short-lived credentials through OIDC.
+- **Demo identity is not real login.** `X-Demo-User` picks a seeded account, and the site is HTTP only, so keep the demo environment controlled (PRD §13).
