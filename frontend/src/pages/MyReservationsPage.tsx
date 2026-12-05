@@ -7,15 +7,15 @@ import { formatWindow, relativeToNow } from '../lib/time';
 import { errorMessage, useAsync } from '../lib/useAsync';
 import { useNow } from '../lib/useNow';
 
-function canCancel(r: ReservationWithListing, now: number): boolean {
+function isOpen(r: ReservationWithListing, now: number): boolean {
   return r.status === 'RESERVED' && Date.parse(r.listing.pickupEnd) > now;
 }
 
 export function MyReservationsPage() {
   const reservations = useAsync(() => api.myReservations(), []);
   const now = useNow();
-  const [confirmingId, setConfirmingId] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<number | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   async function cancel(r: ReservationWithListing) {
@@ -78,7 +78,10 @@ export function MyReservationsPage() {
                 </p>
               </div>
 
-              {canCancel(r, now) && (
+              {isOpen(r, now) && !r.listing.allowCancellation && (
+                <p className="muted small row-actions">This cafeteria doesn't allow cancellations for this listing.</p>
+              )}
+              {isOpen(r, now) && r.listing.allowCancellation && (
                 <div className="row-actions">
                   {confirmingId === r.id ? (
                     <>

@@ -1,6 +1,6 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { USING_MOCK_API } from '../api';
-import { resetMockData } from '../api/mockApi';
+import { addShortLivedListing, resetMockData } from '../api/mockApi';
 import type { Role } from '../api/types';
 import { DEMO_USERS } from '../auth/demoUsers';
 import { useUser } from '../auth/UserContext';
@@ -36,7 +36,7 @@ export function Layout() {
             <select
               value={user.id}
               onChange={(e) => {
-                switchUser(e.target.value);
+                switchUser(Number(e.target.value));
                 navigate('/');
               }}
             >
@@ -62,6 +62,17 @@ export function Layout() {
             }}
           >
             Reset demo data
+          </button>
+          {' · '}
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              addShortLivedListing();
+              window.location.reload();
+            }}
+          >
+            Add 3-minute demo listing
           </button>
         </div>
       )}

@@ -1,8 +1,9 @@
 import { fromLocalInputValue } from './time';
 
+// Matches the CHECK constraints in db/migrations/V001__initial_schema.sql.
 export const LIMITS = {
-  titleMax: 100,
-  descriptionMax: 1000,
+  titleMax: 120,
+  descriptionMax: 2000,
   quantityMax: 1000,
 } as const;
 
@@ -15,9 +16,11 @@ export interface ListingFormValues {
   pickupStart: string; // datetime-local value
   pickupEnd: string; // datetime-local value
   imageUrl: string;
+  allowCancellation: boolean;
 }
 
-export type ListingFormErrors = Partial<Record<keyof ListingFormValues, string>>;
+export type TextField = Exclude<keyof ListingFormValues, 'allowCancellation'>;
+export type ListingFormErrors = Partial<Record<TextField, string>>;
 
 /**
  * Checks the listing form before it is sent (PRD section 8). The API repeats
@@ -33,10 +36,10 @@ export function validateListingForm(
 
   const title = v.title.trim();
   if (!title) errors.title = 'Enter a title.';
-  else if (title.length > LIMITS.titleMax) errors.title = `Keep the title under ${LIMITS.titleMax} characters.`;
+  else if (title.length > LIMITS.titleMax) errors.title = `Use ${LIMITS.titleMax} characters or fewer.`;
 
   if (v.description.trim().length > LIMITS.descriptionMax) {
-    errors.description = `Keep the description under ${LIMITS.descriptionMax} characters.`;
+    errors.description = `Use ${LIMITS.descriptionMax} characters or fewer.`;
   }
 
   const qtyText = v.quantityOffered.trim();

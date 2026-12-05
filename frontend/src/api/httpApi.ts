@@ -2,6 +2,8 @@ import { getActingUser } from '../auth/demoUsers';
 import {
   ApiError,
   type Api,
+  type HandoffStatus,
+  type Id,
   type ImpactTotals,
   type Listing,
   type ListingFilters,
@@ -10,8 +12,12 @@ import {
   type Location,
   type ProviderListing,
   type Reservation,
+  type ReservationResult,
   type ReservationWithListing,
 } from './types';
+
+/** Path segment for an ID taken from the URL or data. */
+const seg = (id: Id) => encodeURIComponent(String(id));
 
 export function createHttpApi(baseUrl: string): Api {
   const root = baseUrl.replace(/\/+$/, '');
@@ -25,7 +31,7 @@ export function createHttpApi(baseUrl: string): Api {
           Accept: 'application/json',
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
           // Demo identity until authentication is decided (PRD section 5).
-          'X-Demo-User-Id': getActingUser().id,
+          'X-Demo-User': String(getActingUser().id),
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
@@ -52,27 +58,29 @@ export function createHttpApi(baseUrl: string): Api {
 
     listListings: (filters: ListingFilters = {}) => {
       const q = new URLSearchParams();
-      if (filters.locationId) q.set('locationId', filters.locationId);
+      if (filters.locationId !== undefined) q.set('locationId', String(filters.locationId));
       if (filters.availableAt) q.set('availableAt', filters.availableAt);
       const qs = q.toString();
       return request<Listing[]>('GET', `/listings${qs ? `?${qs}` : ''}`);
     },
 
-    getListing: (id) => request<Listing>('GET', `/listings/${encodeURIComponent(id)}`),
+    getListing: (id) => request<Listing>('GET', `/listings/${seg(id)}`),
 
     createListing: (input: ListingInput) => request<Listing>('POST', '/listings', input),
 
-    updateListing: (id: string, update: ListingUpdate) =>
-      request<Listing>('PATCH', `/listings/${encodeURIComponent(id)}`, update),
+    updateListing: (id: Id, update: ListingUpdate) =>
+      request<Listing>('PATCH', `/listings/${seg(id)}`, update),
 
     createReservation: (listingId, quantity) =>
-      request<Reservation>('POST', `/listings/${encodeURIComponent(listingId)}/reservations`, { quantity }),
+      request<ReservationResult>('POST', `/listings/${seg(listingId)}/reservations`, { quantity }),
 
-    cancelReservation: (id) =>
-      request<Reservation>('DELETE', `/reservations/${encodeURIComponent(id)}`),
+    cancelReservation: async (id) => {
+      // The API may answer 200 with a body or 204 without one; either is success.
+      await request<unknown>('DELETE', `/reservations/${seg(id)}`);
+    },
 
-    markCollected: (id) =>
-      request<Reservation>('PATCH', `/reservations/${encodeURIComponent(id)}`, { status: 'COLLECTED' }),
+    recordHandoff: (id: Id, status: HandoffStatus) =>
+      request<Reservation>('PATCH', `/reservations/${seg(id)}`, { status }),
 
     myReservations: () => request<ReservationWithListing[]>('GET', '/me/reservations'),
 

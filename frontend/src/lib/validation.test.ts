@@ -9,10 +9,11 @@ const valid: ListingFormValues = {
   title: 'Soup',
   description: '',
   quantityOffered: '10',
-  locationId: 'loc-north',
+  locationId: '1',
   pickupStart: local(0),
   pickupEnd: local(120),
   imageUrl: '',
+  allowCancellation: true,
 };
 
 describe('validateListingForm', () => {
@@ -38,6 +39,12 @@ describe('validateListingForm', () => {
     expect(validateListingForm({ ...valid, quantityOffered: '0' }, NOW).quantityOffered).toBeDefined();
     expect(validateListingForm({ ...valid, quantityOffered: '3' }, NOW, 4).quantityOffered).toMatch(/already reserved/);
     expect(validateListingForm({ ...valid, quantityOffered: '4' }, NOW, 4)).toEqual({});
+  });
+
+  it('uses the database length limits', () => {
+    expect(validateListingForm({ ...valid, title: 'x'.repeat(120) }, NOW)).toEqual({});
+    expect(validateListingForm({ ...valid, title: 'x'.repeat(121) }, NOW).title).toBeDefined();
+    expect(validateListingForm({ ...valid, description: 'x'.repeat(2001) }, NOW).description).toBeDefined();
   });
 
   it('only accepts https photo links', () => {
