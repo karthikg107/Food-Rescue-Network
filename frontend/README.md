@@ -85,6 +85,22 @@ The infrastructure owner needs to set up the bucket so that:
    system, run `db/seeds/short_lived_listing.sql`. After the deadline, press
    **Refresh** on Browse food to see it disappear.
 
+## Accessibility
+
+Aimed at WCAG 2.2 AA. What's in place, so changes keep it:
+
+- **Keyboard:** a "Skip to main content" link; after moving to another page, focus goes to the
+  start of the new content. Results of actions (reserved, cancelled, collected) take focus and are
+  read out. The in-place "are you sure?" questions (`ConfirmAction`) keep focus, and Escape closes them.
+- **Screen readers:** each page sets the tab title (`useDocumentTitle`). Form fields use `Field`, so
+  hints and errors are linked to the field instead of read as part of its name. Buttons repeated per
+  row say which listing or recipient they're for.
+- **Colour:** text is at least 4.5:1, and input and button borders are at least 3:1.
+- **Small screens:** no page scrolls sideways at 320px wide; the reservations table scrolls inside its box.
+- **Lint:** `jsx-a11y` rules run in `npm run lint` and in the pull request checks.
+
+To check by hand: use the app with only the keyboard, and with VoiceOver (Cmd+F5 on a Mac).
+
 ## Code layout
 
 ```

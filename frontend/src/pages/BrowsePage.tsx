@@ -4,8 +4,10 @@ import { ListingCard } from '../components/ListingCard';
 import { EmptyState, ErrorState, Loading } from '../components/States';
 import { fromLocalInputValue } from '../lib/time';
 import { useAsync } from '../lib/useAsync';
+import { useDocumentTitle } from '../lib/useDocumentTitle';
 
 export function BrowsePage() {
+  useDocumentTitle('Available food');
   const [locationId, setLocationId] = useState('');
   const [availableAt, setAvailableAt] = useState('');
 

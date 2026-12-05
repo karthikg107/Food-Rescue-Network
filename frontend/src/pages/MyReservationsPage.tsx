@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, type ReservationWithListing } from '../api';
+import { ConfirmAction } from '../components/ConfirmAction';
 import { EmptyState, ErrorState, Loading, Notice } from '../components/States';
 import { StatusBadge } from '../components/StatusBadge';
 import { formatWindow, relativeToNow } from '../lib/time';
 import { errorMessage, useAsync } from '../lib/useAsync';
+import { useDocumentTitle } from '../lib/useDocumentTitle';
 import { useNow } from '../lib/useNow';
 
 function isOpen(r: ReservationWithListing, now: number): boolean {
@@ -14,7 +16,7 @@ function isOpen(r: ReservationWithListing, now: number): boolean {
 export function MyReservationsPage() {
   const reservations = useAsync(() => api.myReservations(), []);
   const now = useNow();
-  const [confirmingId, setConfirmingId] = useState<number | null>(null);
+  useDocumentTitle('My reservations');
   const [busyId, setBusyId] = useState<number | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
@@ -31,7 +33,6 @@ export function MyReservationsPage() {
       setNotice({ kind: 'error', text: errorMessage(err) });
     } finally {
       setBusyId(null);
-      setConfirmingId(null);
       reservations.reload();
     }
   }
@@ -43,7 +44,7 @@ export function MyReservationsPage() {
       </div>
 
       {notice && (
-        <Notice kind={notice.kind} onDismiss={() => setNotice(null)}>
+        <Notice kind={notice.kind} onDismiss={() => setNotice(null)} focusOnShow>
           {notice.text}
         </Notice>
       )}
@@ -64,9 +65,9 @@ export function MyReservationsPage() {
             <li key={r.id} className="card card-body row-card">
               <div>
                 <div className="card-top">
-                  <h3>
+                  <h2>
                     <Link to={`/listings/${r.listingId}`}>{r.listing.title}</Link>
-                  </h3>
+                  </h2>
                   <StatusBadge status={r.status} />
                 </div>
                 <p>
@@ -83,21 +84,15 @@ export function MyReservationsPage() {
               )}
               {isOpen(r, now) && r.listing.allowCancellation && (
                 <div className="row-actions">
-                  {confirmingId === r.id ? (
-                    <>
-                      <span>Cancel this reservation?</span>
-                      <button type="button" className="btn btn-danger" disabled={busyId === r.id} onClick={() => cancel(r)}>
-                        {busyId === r.id ? 'Cancelling…' : 'Yes, cancel'}
-                      </button>
-                      <button type="button" className="btn btn-quiet" onClick={() => setConfirmingId(null)}>
-                        Keep it
-                      </button>
-                    </>
-                  ) : (
-                    <button type="button" className="btn" onClick={() => setConfirmingId(r.id)}>
-                      Cancel reservation
-                    </button>
-                  )}
+                  <ConfirmAction
+                    label="Cancel reservation"
+                    context={`for ${r.listing.title}`}
+                    question={`Cancel this reservation for ${r.listing.title}?`}
+                    confirmLabel="Yes, cancel"
+                    busyLabel="Cancelling…"
+                    busy={busyId === r.id}
+                    onConfirm={() => cancel(r)}
+                  />
                 </div>
               )}
             </li>

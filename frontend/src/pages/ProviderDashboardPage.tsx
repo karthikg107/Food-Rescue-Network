@@ -3,11 +3,13 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { api, type HandoffStatus, type ProviderListing, type Reservation } from '../api';
 import { demoUserName } from '../auth/demoUsers';
 import { useUser } from '../auth/UserContext';
+import { ConfirmAction } from '../components/ConfirmAction';
 import { Portions } from '../components/Portions';
 import { EmptyState, ErrorState, Loading, Notice } from '../components/States';
 import { StatusBadge } from '../components/StatusBadge';
 import { formatWindow, relativeToNow } from '../lib/time';
 import { errorMessage, useAsync } from '../lib/useAsync';
+import { useDocumentTitle } from '../lib/useDocumentTitle';
 
 type NoticeState = { kind: 'success' | 'error'; text: string } | null;
 
@@ -20,6 +22,8 @@ export function ProviderDashboardPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const listings = useAsync(() => api.providerListings(), [user.id]);
+  const heading = user.role === 'ADMIN' ? 'All listings' : 'My listings';
+  useDocumentTitle(heading);
 
   // A message handed over from the listing form after saving.
   const [notice, setNotice] = useState<NoticeState>(() => {
@@ -27,7 +31,6 @@ export function ProviderDashboardPage() {
     return flash ? { kind: 'success', text: flash } : null;
   });
   const [busy, setBusy] = useState<string | null>(null);
-  const [confirmClose, setConfirmClose] = useState<number | null>(null);
 
   async function act(key: string, action: () => Promise<unknown>, success: string) {
     setBusy(key);
@@ -39,7 +42,6 @@ export function ProviderDashboardPage() {
       setNotice({ kind: 'error', text: errorMessage(err) });
     } finally {
       setBusy(null);
-      setConfirmClose(null);
       listings.reload();
     }
   }
@@ -56,7 +58,7 @@ export function ProviderDashboardPage() {
     <section>
       <div className="page-head">
         <div>
-          <h1>{user.role === 'ADMIN' ? 'All listings' : 'My listings'}</h1>
+          <h1>{heading}</h1>
           <p className="muted">Track reservations and record handoffs as people collect their food.</p>
         </div>
         <Link to="/provider/listings/new" className="btn btn-primary">
@@ -66,6 +68,7 @@ export function ProviderDashboardPage() {
 
       {notice && (
         <Notice
+          focusOnShow
           kind={notice.kind}
           onDismiss={() => {
             setNotice(null);
@@ -108,6 +111,7 @@ export function ProviderDashboardPage() {
                 <li key={l.id} className="card card-body">
                   <ListingHeader l={l} />
                   <ReservationTable
+                    listingTitle={l.title}
                     reservations={l.reservations}
                     busy={busy}
                     onHandoff={(r, status) =>
@@ -122,7 +126,7 @@ export function ProviderDashboardPage() {
                   />
                   <div className="row-actions">
                     <Link to={`/provider/listings/${l.id}/edit`} className="btn">
-                      Edit
+                      Edit<span className="sr-only"> {l.title}</span>
                     </Link>
                     <button
                       type="button"
@@ -130,28 +134,18 @@ export function ProviderDashboardPage() {
                       disabled={busy === `l${l.id}`}
                       onClick={() => act(`l${l.id}`, () => api.updateListing(l.id, { status: 'COMPLETED' }), `Closed “${l.title}” as completed.`)}
                     >
-                      Mark completed
+                      Mark completed<span className="sr-only"> {l.title}</span>
                     </button>
-                    {confirmClose === l.id ? (
-                      <>
-                        <span>Cancel listing and any open reservations?</span>
-                        <button
-                          type="button"
-                          className="btn btn-danger"
-                          disabled={busy === `l${l.id}`}
-                          onClick={() => act(`l${l.id}`, () => api.updateListing(l.id, { status: 'CANCELLED' }), `Cancelled “${l.title}”.`)}
-                        >
-                          Yes, cancel listing
-                        </button>
-                        <button type="button" className="btn btn-quiet" onClick={() => setConfirmClose(null)}>
-                          Keep it
-                        </button>
-                      </>
-                    ) : (
-                      <button type="button" className="btn btn-quiet" onClick={() => setConfirmClose(l.id)}>
-                        Cancel listing
-                      </button>
-                    )}
+                    <ConfirmAction
+                      label="Cancel listing"
+                      context={l.title}
+                      triggerClassName="btn btn-quiet"
+                      question="Cancel listing and any open reservations?"
+                      confirmLabel="Yes, cancel listing"
+                      busyLabel="Cancelling…"
+                      busy={busy === `l${l.id}`}
+                      onConfirm={() => act(`l${l.id}`, () => api.updateListing(l.id, { status: 'CANCELLED' }), `Cancelled “${l.title}”.`)}
+                    />
                   </div>
                 </li>
               ))}
@@ -166,7 +160,7 @@ export function ProviderDashboardPage() {
               {past.map((l) => (
                 <li key={l.id} className="card card-body">
                   <ListingHeader l={l} />
-                  <ReservationTable reservations={l.reservations} busy={busy} />
+                  <ReservationTable listingTitle={l.title} reservations={l.reservations} busy={busy} />
                 </li>
               ))}
             </ul>
@@ -200,18 +194,24 @@ function recipientLabel(r: Reservation): string {
 }
 
 function ReservationTable({
+  listingTitle,
   reservations,
   busy,
   onHandoff,
 }: {
+  listingTitle: string;
   reservations: Reservation[];
   busy: string | null;
   onHandoff?: (r: Reservation, status: HandoffStatus) => void;
 }) {
   if (reservations.length === 0) return <p className="muted small">No reservations yet.</p>;
   return (
-    <div className="table-wrap">
+    // Focusable so keyboard users can scroll it sideways on small screens
+    // (axe: scrollable-region-focusable).
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+    <div className="table-wrap" role="region" aria-label={`Reservations for ${listingTitle}`} tabIndex={0}>
       <table>
+        <caption className="sr-only">Reservations for {listingTitle}</caption>
         <thead>
           <tr>
             <th scope="col">Recipient</th>
@@ -233,10 +233,10 @@ function ReservationTable({
                   {r.status === 'RESERVED' && (
                     <div className="cell-actions">
                       <button type="button" className="btn btn-small" disabled={busy === `r${r.id}`} onClick={() => onHandoff(r, 'COLLECTED')}>
-                        Collected
+                        Collected<span className="sr-only"> by {recipientLabel(r)}</span>
                       </button>
                       <button type="button" className="btn btn-small btn-quiet" disabled={busy === `r${r.id}`} onClick={() => onHandoff(r, 'NO_SHOW')}>
-                        No-show
+                        No-show<span className="sr-only">: {recipientLabel(r)}</span>
                       </button>
                     </div>
                   )}
