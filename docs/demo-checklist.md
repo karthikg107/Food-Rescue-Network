@@ -1,7 +1,8 @@
 # Acceptance checklist and demo walkthrough
 
 Owner: Krishna. Run the whole list as a team before the presentation (PRD §15, shared responsibilities).
-API examples assume `API=http://<ec2-host>:<port>` and the demo auth header `X-Demo-User` (see integration-notes §3).
+API examples assume `API=<ApiBaseUrl>` (the stack output, `http://<elastic-ip>/api`; locally `http://localhost:8080`) and the demo auth header `X-Demo-User` (see integration-notes §3).
+AWS setup and operation of the database and expiry job: [database-and-expiry-runbook.md](database-and-expiry-runbook.md).
 
 **Before running it on AWS, run it locally:** `scripts/e2e-local.sh` (needs only Docker) automates
 §0 and A1–A7 against Postgres 16, the real API, the frontend's HTTP client and the expiry Lambda handler.
@@ -19,6 +20,9 @@ A8–A10 need AWS and are manual.
 | 6 | pantry@example.org | RECIPIENT (community partner) |
 
 ## 0. Reset to a known state
+
+Locally, run these from the repo. **On AWS the database is private:** run them on the EC2
+instance through an SSM session with `db/run_as_admin_on_ec2.py` in place of `python db/dbtool.py`, as in [the runbook](database-and-expiry-runbook.md) §1.
 
 ```bash
 python db/dbtool.py migrate
@@ -77,7 +81,7 @@ aws events describe-rule --name frn-listing-expiry-schedule      # expect Resour
 ## 2. Live demo walkthrough (3–5 min, PRD §17)
 
 **T−10 min**
-1. `python db/dbtool.py seed --yes` (fresh relative times)
+1. `python db/dbtool.py seed --yes` (fresh relative times; on AWS: `run_as_admin_on_ec2.py seed --yes` on the EC2 instance, runbook §1)
 2. `scripts/expiry/schedule.sh demo` (Lambda every minute)
 3. Open the browse page, the provider dashboard (user 2) and the impact page in tabs; open a terminal on the repo.
 
@@ -87,9 +91,9 @@ aws events describe-rule --name frn-listing-expiry-schedule      # expect Resour
 | 1 | Browse page: point at "Veggie wraps", pickup deadline, 17 left | active listing + deadline |
 | 2 | As Sam, reserve 2 | confirmation; 17 → 15 |
 | 3 | Try 99 | clear error, still 15 |
-| 4 | `python db/dbtool.py run db/seeds/short_lived_listing.sql`, show it in browse; talk about step 5 meanwhile; after ~3–4 min refresh: gone. Then `scripts/expiry/logs.sh 10m` | listing disappears; log line `"expiredListingIds":[8]` (or similar) |
+| 4 | `API=<ApiBaseUrl> scripts/demo/short-lived-listing.sh 3` (prints the new id), show it in browse; talk about step 5 meanwhile; after ~3–4 min refresh: gone. Then `scripts/expiry/logs.sh 10m` | listing disappears; log line `"expiredListingIds":[<that id>]` |
 | 5 | Push a small UI text change; show the pipeline run | automated build/deploy log, change live |
-| 6 | Architecture slide: S3 (frontend), EC2 (API), RDS (data), Lambda + EventBridge (expiry), IAM (roles, IAM DB auth), CloudWatch (logs) | |
+| 6 | Architecture slide ([architecture.md](architecture.md)): S3 (frontend), EC2 (API), RDS (data), Lambda + EventBridge (expiry), IAM (roles, IAM DB auth), CloudWatch (logs) | |
 
 **Backup if the schedule is slow:** `scripts/expiry/invoke.sh` runs it at once.
 

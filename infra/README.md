@@ -65,7 +65,7 @@ The administrator password handling follows [RDS managed passwords](https://docs
 The deployment trust policy follows [GitHub's AWS OIDC guidance](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws)
 and restricts access to this repository's configured branch.
 
-## Bring back these details so Codex can deploy
+## Details needed before the first deployment
 
 1. **AWS account ID and account type:** personal account or a course/Learner Lab account.
    Course accounts may forbid IAM role creation, OIDC, or RDS; bring any lab restrictions.

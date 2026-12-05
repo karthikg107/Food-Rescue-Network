@@ -10,6 +10,7 @@
 #      the real API through the frontend's own HTTP client
 #   5. the expiry Lambda handler, signed in as the least-privilege expiry_lambda role
 #   6. dbtool check / impact again: all checks PASS, expired portions 11 -> 20
+#   7. the demo-day helper scripts/demo/short-lived-listing.sh against the API
 #
 # Usage:  scripts/e2e-local.sh          (from the repo root, in Git Bash / Linux / macOS)
 # Everything runs in throwaway containers on a private Docker network; nothing is
@@ -69,8 +70,7 @@ step "Expiry Lambda unit tests"
 py python lambda/expiry/tests/test_handler.py
 
 step "Backend: install and run the API test suite"
-# The glob is double-quoted inside the single-quoted command so node, not the shell, expands it.
-node 'cd /tmp/w/backend && npm ci --no-audit --no-fund --loglevel=error && node --test --test-concurrency=1 "test/*.test.js" 2>&1 | tail -n 12'
+node 'cd /tmp/w/backend && npm ci --no-audit --no-fund --loglevel=error && npm test 2>&1 | tail -n 12'
 
 step "Backend: start the API on the seeded database"
 node "cd /tmp/w/backend && (DB_HOST=$DB DB_PORT=5432 DB_NAME=foodrescue DB_USER=foodrescue \
@@ -118,5 +118,18 @@ echo "A7b: recipient gets 403 from /admin/impact"
 step "API log check: no request bodies in the request log"
 if node 'grep -q "Contract-test rice bowls" /tmp/api.log'; then echo "API log contains a request body" >&2; exit 1; fi
 echo "no request bodies in the API log"
+
+step "Demo step 4 helper: short-lived listing through the API"
+out="$(node 'API=http://localhost:8080 bash /tmp/w/scripts/demo/short-lived-listing.sh 3')"
+echo "$out"
+new_id="$(echo "$out" | sed -n 's/^Created listing \([0-9]*\) .*/\1/p')"
+[ -n "$new_id" ] || { echo "demo helper did not report a listing id" >&2; exit 1; }
+node "curl -fsS localhost:8080/listings | grep -q '\"id\":$new_id,'" \
+  || { echo "demo listing $new_id is not in GET /listings" >&2; exit 1; }
+echo "listing $new_id is on the browse list"
+if node 'API=http://localhost:8080 bash /tmp/w/scripts/demo/short-lived-listing.sh 0' 2>/dev/null; then
+  echo "demo helper accepted 0 minutes" >&2; exit 1
+fi
+echo "demo helper rejects a bad duration"
 
 printf '\n\033[1;32mEnd-to-end run passed.\033[0m\n'
