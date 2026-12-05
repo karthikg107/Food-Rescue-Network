@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Build output
+lambda/expiry/build/
+
+# Local config and secrets: never commit
+.env
+*.env
+!*.env.example
+scripts/expiry/expiry.env
