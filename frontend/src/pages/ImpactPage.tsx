@@ -2,11 +2,14 @@ import { api } from '../api';
 import { ErrorState, Loading } from '../components/States';
 import { useAsync } from '../lib/useAsync';
 
+// Definitions follow the v_impact_totals view in the database.
 const TILES = [
   { key: 'portionsListed', label: 'Portions listed', help: 'Offered across all listings that were not cancelled.' },
-  { key: 'portionsReserved', label: 'Portions reserved', help: 'Held by reservations that are still open or were collected.' },
+  { key: 'portionsReserved', label: 'Portions reserved', help: 'Reserved and not cancelled, including no-shows.' },
   { key: 'portionsCollected', label: 'Portions collected', help: 'Handed over and marked collected by the cafeteria.' },
+  { key: 'portionsNoShow', label: 'No-shows', help: 'Reserved but never picked up.' },
   { key: 'portionsExpired', label: 'Portions expired', help: 'Still unreserved when a listing passed its deadline.' },
+  { key: 'portionsAvailableNow', label: 'Available now', help: 'Open for reservation right now.' },
 ] as const;
 
 export function ImpactPage() {
@@ -32,7 +35,7 @@ export function ImpactPage() {
         <ErrorState error={impact.error} onRetry={impact.reload} />
       ) : impact.data ? (
         <>
-          <div className="stats stats-4">
+          <div className="stats stats-3">
             {TILES.map((t) => (
               <div key={t.key} className={`stat stat-${t.key}`}>
                 <span className="stat-value">{impact.data![t.key].toLocaleString()}</span>

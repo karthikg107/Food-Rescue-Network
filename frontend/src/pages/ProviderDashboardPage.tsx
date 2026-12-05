@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { api, type ProviderListing, type Reservation } from '../api';
+import { api, type HandoffStatus, type ProviderListing, type Reservation } from '../api';
+import { demoUserName } from '../auth/demoUsers';
 import { useUser } from '../auth/UserContext';
 import { Portions } from '../components/Portions';
 import { EmptyState, ErrorState, Loading, Notice } from '../components/States';
@@ -26,7 +27,7 @@ export function ProviderDashboardPage() {
     return flash ? { kind: 'success', text: flash } : null;
   });
   const [busy, setBusy] = useState<string | null>(null);
-  const [confirmClose, setConfirmClose] = useState<string | null>(null);
+  const [confirmClose, setConfirmClose] = useState<number | null>(null);
 
   async function act(key: string, action: () => Promise<unknown>, success: string) {
     setBusy(key);
@@ -109,8 +110,14 @@ export function ProviderDashboardPage() {
                   <ReservationTable
                     reservations={l.reservations}
                     busy={busy}
-                    onCollected={(r) =>
-                      act(r.id, () => api.markCollected(r.id), `Marked ${r.quantity} portion${r.quantity === 1 ? '' : 's'} collected by ${r.recipientName}.`)
+                    onHandoff={(r, status) =>
+                      act(
+                        `r${r.id}`,
+                        () => api.recordHandoff(r.id, status),
+                        status === 'COLLECTED'
+                          ? `Marked ${r.quantity} portion${r.quantity === 1 ? '' : 's'} collected by ${recipientLabel(r)}.`
+                          : `Marked ${recipientLabel(r)} as a no-show.`,
+                      )
                     }
                   />
                   <div className="row-actions">
@@ -120,8 +127,8 @@ export function ProviderDashboardPage() {
                     <button
                       type="button"
                       className="btn"
-                      disabled={busy === l.id}
-                      onClick={() => act(l.id, () => api.updateListing(l.id, { status: 'COMPLETED' }), `Closed “${l.title}” as completed.`)}
+                      disabled={busy === `l${l.id}`}
+                      onClick={() => act(`l${l.id}`, () => api.updateListing(l.id, { status: 'COMPLETED' }), `Closed “${l.title}” as completed.`)}
                     >
                       Mark completed
                     </button>
@@ -131,8 +138,8 @@ export function ProviderDashboardPage() {
                         <button
                           type="button"
                           className="btn btn-danger"
-                          disabled={busy === l.id}
-                          onClick={() => act(l.id, () => api.updateListing(l.id, { status: 'CANCELLED' }), `Cancelled “${l.title}”.`)}
+                          disabled={busy === `l${l.id}`}
+                          onClick={() => act(`l${l.id}`, () => api.updateListing(l.id, { status: 'CANCELLED' }), `Cancelled “${l.title}”.`)}
                         >
                           Yes, cancel listing
                         </button>
@@ -188,14 +195,18 @@ function ListingHeader({ l }: { l: ProviderListing }) {
   );
 }
 
+function recipientLabel(r: Reservation): string {
+  return r.recipientName ?? demoUserName(r.recipientId);
+}
+
 function ReservationTable({
   reservations,
   busy,
-  onCollected,
+  onHandoff,
 }: {
   reservations: Reservation[];
   busy: string | null;
-  onCollected?: (r: Reservation) => void;
+  onHandoff?: (r: Reservation, status: HandoffStatus) => void;
 }) {
   if (reservations.length === 0) return <p className="muted small">No reservations yet.</p>;
   return (
@@ -206,23 +217,28 @@ function ReservationTable({
             <th scope="col">Recipient</th>
             <th scope="col">Portions</th>
             <th scope="col">Status</th>
-            {onCollected && <th scope="col"><span className="sr-only">Actions</span></th>}
+            {onHandoff && <th scope="col"><span className="sr-only">Actions</span></th>}
           </tr>
         </thead>
         <tbody>
           {reservations.map((r) => (
             <tr key={r.id}>
-              <td>{r.recipientName}</td>
+              <td>{recipientLabel(r)}</td>
               <td>{r.quantity}</td>
               <td>
                 <StatusBadge status={r.status} />
               </td>
-              {onCollected && (
+              {onHandoff && (
                 <td>
                   {r.status === 'RESERVED' && (
-                    <button type="button" className="btn btn-small" disabled={busy === r.id} onClick={() => onCollected(r)}>
-                      {busy === r.id ? 'Saving…' : 'Mark collected'}
-                    </button>
+                    <div className="cell-actions">
+                      <button type="button" className="btn btn-small" disabled={busy === `r${r.id}`} onClick={() => onHandoff(r, 'COLLECTED')}>
+                        Collected
+                      </button>
+                      <button type="button" className="btn btn-small btn-quiet" disabled={busy === `r${r.id}`} onClick={() => onHandoff(r, 'NO_SHOW')}>
+                        No-show
+                      </button>
+                    </div>
                   )}
                 </td>
               )}

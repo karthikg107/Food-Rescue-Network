@@ -13,7 +13,7 @@ export function BrowsePage() {
   const listings = useAsync(
     () =>
       api.listListings({
-        locationId: locationId || undefined,
+        locationId: locationId ? Number(locationId) : undefined,
         availableAt: fromLocalInputValue(availableAt) ?? undefined,
       }),
     [locationId, availableAt],

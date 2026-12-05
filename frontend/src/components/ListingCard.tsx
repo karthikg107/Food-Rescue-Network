@@ -17,7 +17,7 @@ export function ListingCard({ listing }: { listing: Listing }) {
         </div>
         <p className="muted">
           {listing.locationName}
-          {listing.providerName !== listing.locationName && ` · ${listing.providerName}`}
+          {listing.providerName && listing.providerName !== listing.locationName && ` · ${listing.providerName}`}
         </p>
         <p>
           Pickup {formatWindow(listing.pickupStart, listing.pickupEnd)}

@@ -1,6 +1,7 @@
 // Shared shapes for the Food Rescue Network API.
-// These mirror PRD sections 7, 9 and 12. Agree any change with the backend
-// owner and update docs/api-contract.md at the same time.
+// These follow docs/api-contract.md, which builds on the database contract in
+// Krishna's docs/integration-notes.md. Agree any change with the backend owner
+// and update the contract at the same time.
 
 export type Role = 'PROVIDER' | 'RECIPIENT' | 'ADMIN';
 
@@ -13,24 +14,30 @@ export type ListingStatus =
 
 export type ReservationStatus = 'RESERVED' | 'CANCELLED' | 'COLLECTED' | 'NO_SHOW';
 
+/** Database IDs are BIGINT identities, sent as JSON numbers. */
+export type Id = number;
+
 export interface User {
-  id: string;
+  id: Id;
   displayName: string;
   role: Role;
+  /** The cafeteria a provider manages; null for recipients and admins. */
+  locationId: Id | null;
 }
 
 export interface Location {
-  id: string;
+  id: Id;
   name: string;
   description: string;
 }
 
 /** All timestamps are ISO-8601 strings in UTC. */
 export interface Listing {
-  id: string;
-  providerId: string;
-  providerName: string;
-  locationId: string;
+  id: Id;
+  providerId: Id;
+  /** Requested from the API; the UI copes if it is missing. */
+  providerName?: string;
+  locationId: Id;
   locationName: string;
   title: string;
   description: string;
@@ -39,16 +46,19 @@ export interface Listing {
   pickupStart: string;
   pickupEnd: string;
   imageUrl: string | null;
+  /** Whether recipients may cancel before the deadline. */
+  allowCancellation: boolean;
   status: ListingStatus;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface Reservation {
-  id: string;
-  listingId: string;
-  recipientId: string;
-  recipientName: string;
+  id: Id;
+  listingId: Id;
+  recipientId: Id;
+  /** Requested from the API; the UI copes if it is missing. */
+  recipientName?: string;
   quantity: number;
   status: ReservationStatus;
   createdAt: string;
@@ -59,19 +69,30 @@ export interface ReservationWithListing extends Reservation {
   listing: Listing;
 }
 
+/** POST /listings/{id}/reservations returns both, so the page updates in one trip. */
+export interface ReservationResult {
+  reservation: Reservation;
+  listing: Listing;
+}
+
+export type HandoffStatus = Extract<ReservationStatus, 'COLLECTED' | 'NO_SHOW'>;
+
 export interface ProviderListing extends Listing {
   reservations: Reservation[];
 }
 
+/** Mirrors the v_impact_totals view. */
 export interface ImpactTotals {
   portionsListed: number;
   portionsReserved: number;
   portionsCollected: number;
+  portionsNoShow: number;
   portionsExpired: number;
+  portionsAvailableNow: number;
 }
 
 export interface ListingFilters {
-  locationId?: string;
+  locationId?: Id;
   /** Only listings whose pickup window is open at this ISO time. */
   availableAt?: string;
 }
@@ -80,10 +101,11 @@ export interface ListingInput {
   title: string;
   description: string;
   quantityOffered: number;
-  locationId: string;
+  locationId: Id;
   pickupStart: string;
   pickupEnd: string;
   imageUrl: string | null;
+  allowCancellation: boolean;
 }
 
 export type ListingUpdate = Partial<ListingInput> & {
@@ -106,12 +128,12 @@ export class ApiError extends Error {
 export interface Api {
   listLocations(): Promise<Location[]>;
   listListings(filters?: ListingFilters): Promise<Listing[]>;
-  getListing(id: string): Promise<Listing>;
+  getListing(id: Id): Promise<Listing>;
   createListing(input: ListingInput): Promise<Listing>;
-  updateListing(id: string, update: ListingUpdate): Promise<Listing>;
-  createReservation(listingId: string, quantity: number): Promise<Reservation>;
-  cancelReservation(id: string): Promise<Reservation>;
-  markCollected(id: string): Promise<Reservation>;
+  updateListing(id: Id, update: ListingUpdate): Promise<Listing>;
+  createReservation(listingId: Id, quantity: number): Promise<ReservationResult>;
+  cancelReservation(id: Id): Promise<void>;
+  recordHandoff(id: Id, status: HandoffStatus): Promise<Reservation>;
   myReservations(): Promise<ReservationWithListing[]>;
   providerListings(): Promise<ProviderListing[]>;
   impact(): Promise<ImpactTotals>;

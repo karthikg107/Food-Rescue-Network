@@ -96,6 +96,7 @@ input[aria-invalid], select[aria-invalid], textarea[aria-invalid] { border-color
 .listing-card p { margin: 0; }
 
 .row-card { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.row-card > div:first-child { flex: 1 1 260px; }
 .row-card p { margin: 0.25rem 0 0; }
 .row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.75rem; }
 
@@ -166,3 +167,9 @@ th { color: var(--muted); font-weight: 600; }
   .nav { order: 3; width: 100%; }
   h1 { font-size: 1.35rem; }
 }
+.cell-actions { display: flex; gap: 0.25rem; flex-wrap: wrap; }
+.check { display: flex; gap: 0.6rem; align-items: flex-start; font-weight: 600; }
+.check input { width: auto; margin-top: 0.3rem; }
+.check .hint { display: block; }
+.stats-3 { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+@media (min-width: 900px) { .stats-3 { grid-template-columns: repeat(3, 1fr); } }

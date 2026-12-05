@@ -18,7 +18,7 @@ const UNAVAILABLE_TEXT: Record<string, string> = {
 };
 
 export function ListingDetailPage() {
-  const { id = '' } = useParams();
+  const id = Number(useParams().id);
   const { user } = useUser();
   const listing = useAsync(() => api.getListing(id), [id]);
   const now = useNow();
@@ -57,8 +57,8 @@ export function ListingDetailPage() {
 
     setSubmitting(true);
     try {
-      const r = await api.createReservation(l.id, Number(quantity));
-      setConfirmed(r);
+      const { reservation } = await api.createReservation(l.id, Number(quantity));
+      setConfirmed(reservation);
       setQuantity('1');
     } catch (err) {
       setSubmitError(errorMessage(err));
@@ -83,7 +83,7 @@ export function ListingDetailPage() {
               <h1>{l.title}</h1>
               <StatusBadge status={l.status} />
             </div>
-            <p className="muted">Offered by {l.providerName}</p>
+            {l.providerName && <p className="muted">Offered by {l.providerName}</p>}
             {l.description && <p className="description">{l.description}</p>}
 
             <dl className="facts">
@@ -94,6 +94,8 @@ export function ListingDetailPage() {
                 {formatWindow(l.pickupStart, l.pickupEnd)}
                 <span className="muted"> (deadline {relativeToNow(l.pickupEnd, now)})</span>
               </dd>
+              <dt>Cancelling</dt>
+              <dd>{l.allowCancellation ? 'Allowed before the deadline' : 'Not allowed for this listing'}</dd>
               <dt>Last updated</dt>
               <dd>{formatDateTime(l.updatedAt)}</dd>
             </dl>
@@ -144,6 +146,11 @@ export function ListingDetailPage() {
               <button type="submit" className="btn btn-primary" disabled={submitting}>
                 {submitting ? 'Reserving…' : 'Reserve'}
               </button>
+              {!l.allowCancellation && (
+                <p className="small">
+                  <strong>Reservations for this listing can't be cancelled.</strong>
+                </p>
+              )}
               <p className="muted small">Please only reserve what you'll collect, so others can have the rest.</p>
             </form>
           ) : !open || l.quantityAvailable === 0 ? (

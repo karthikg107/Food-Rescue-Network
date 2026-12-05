@@ -10,9 +10,11 @@ import {
   validateListingForm,
   type ListingFormErrors,
   type ListingFormValues,
+  type TextField,
 } from '../lib/validation';
 
-function defaultValues(): ListingFormValues {
+/** New listings start at the provider's own cafeteria, if they have one. */
+function defaultValues(defaultLocationId: number | null): ListingFormValues {
   const start = new Date();
   start.setMinutes(Math.ceil(start.getMinutes() / 15) * 15, 0, 0);
   const end = new Date(start.getTime() + 2 * 60 * 60_000);
@@ -20,10 +22,11 @@ function defaultValues(): ListingFormValues {
     title: '',
     description: '',
     quantityOffered: '',
-    locationId: '',
+    locationId: defaultLocationId === null ? '' : String(defaultLocationId),
     pickupStart: toLocalInputValue(start.toISOString()),
     pickupEnd: toLocalInputValue(end.toISOString()),
     imageUrl: '',
+    allowCancellation: true,
   };
 }
 
@@ -32,10 +35,11 @@ function valuesFrom(l: Listing): ListingFormValues {
     title: l.title,
     description: l.description,
     quantityOffered: String(l.quantityOffered),
-    locationId: l.locationId,
+    locationId: String(l.locationId),
     pickupStart: toLocalInputValue(l.pickupStart),
     pickupEnd: toLocalInputValue(l.pickupEnd),
     imageUrl: l.imageUrl ?? '',
+    allowCancellation: l.allowCancellation,
   };
 }
 
@@ -44,20 +48,22 @@ function toInput(v: ListingFormValues): ListingInput {
     title: v.title.trim(),
     description: v.description.trim(),
     quantityOffered: Number(v.quantityOffered),
-    locationId: v.locationId,
+    locationId: Number(v.locationId),
     pickupStart: fromLocalInputValue(v.pickupStart)!,
     pickupEnd: fromLocalInputValue(v.pickupEnd)!,
     imageUrl: v.imageUrl.trim() || null,
+    allowCancellation: v.allowCancellation,
   };
 }
 
 /** Loads what the form needs, then hands it to the form as starting values. */
 export function ListingFormPage() {
-  const { id } = useParams();
+  const param = useParams().id;
+  const id = param === undefined ? null : Number(param);
   const { user } = useUser();
 
   const locations = useAsync(() => api.listLocations(), []);
-  const existing = useAsync<Listing | null>(() => (id ? api.getListing(id) : Promise.resolve(null)), [id]);
+  const existing = useAsync<Listing | null>(() => (id !== null ? api.getListing(id) : Promise.resolve(null)), [id]);
 
   if (existing.loading || locations.loading) return <Loading />;
   if (existing.error) return <ErrorState error={existing.error} onRetry={existing.reload} />;
@@ -84,14 +90,17 @@ export function ListingFormPage() {
 function ListingForm({ listing, locations }: { listing: Listing | null; locations: Location[] }) {
   const editing = listing !== null;
   const navigate = useNavigate();
-  const [values, setValues] = useState<ListingFormValues>(() => (listing ? valuesFrom(listing) : defaultValues()));
+  const { user } = useUser();
+  const [values, setValues] = useState<ListingFormValues>(() =>
+    listing ? valuesFrom(listing) : defaultValues(user.locationId),
+  );
   const [errors, setErrors] = useState<ListingFormErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const reserved = listing ? listing.quantityOffered - listing.quantityAvailable : 0;
 
-  const set = (field: keyof ListingFormValues) => (
+  const set = (field: TextField) => (
     e: { target: { value: string } },
   ) => {
     setValues((v) => ({ ...v, [field]: e.target.value }));
@@ -123,14 +132,14 @@ function ListingForm({ listing, locations }: { listing: Listing | null; location
     }
   }
 
-  const fieldProps = (field: keyof ListingFormValues) => ({
+  const fieldProps = (field: TextField) => ({
     id: `f-${field}`,
     value: values[field],
     onChange: set(field),
     'aria-invalid': errors[field] ? true : undefined,
     'aria-describedby': errors[field] ? `e-${field}` : undefined,
   });
-  const fieldError = (field: keyof ListingFormValues) =>
+  const fieldError = (field: TextField) =>
     errors[field] && (
       <span id={`e-${field}`} className="field-error">
         {errors[field]}
@@ -203,6 +212,18 @@ function ListingForm({ listing, locations }: { listing: Listing | null; location
           Photo link (optional)
           <input type="url" placeholder="https://…" {...fieldProps('imageUrl')} />
           {fieldError('imageUrl')}
+        </label>
+
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={values.allowCancellation}
+            onChange={(e) => setValues((v) => ({ ...v, allowCancellation: e.target.checked }))}
+          />
+          <span>
+            Let recipients cancel before the deadline
+            <span className="hint"> Cancelled portions go back on offer.</span>
+          </span>
         </label>
 
         <div className="row-actions">

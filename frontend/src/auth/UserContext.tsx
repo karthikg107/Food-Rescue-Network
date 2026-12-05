@@ -1,10 +1,10 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
-import type { User } from '../api/types';
+import type { Id, User } from '../api/types';
 import { getActingUser, setActingUser } from './demoUsers';
 
 interface UserContextValue {
   user: User;
-  switchUser: (id: string) => void;
+  switchUser: (id: Id) => void;
 }
 
 const UserContext = createContext<UserContextValue | null>(null);
@@ -12,7 +12,7 @@ const UserContext = createContext<UserContextValue | null>(null);
 export function UserProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User>(getActingUser);
 
-  const switchUser = (id: string) => {
+  const switchUser = (id: Id) => {
     setActingUser(id);
     setUser(getActingUser());
   };
