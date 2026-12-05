@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # One-time setup of an EC2 instance (Amazon Linux 2023) to run the API.
+# ALTERNATIVE deploy path, for a hand-built instance only. The team deploys with
+# infra/ (see backend/docs/DEPLOY.md); this script refuses to run on an infra/ instance.
+#
 # Run as root, e.g. as EC2 user data or once through SSM Run Command:
 #
 #   sudo AWS_REGION=us-east-1 DB_HOST=<rds-endpoint> DB_USER=<app db user> \
@@ -27,6 +30,12 @@ ENV_DIR=/etc/food-rescue-api
 LOG_DIR=/var/log/food-rescue
 
 log() { echo "[bootstrap] $*"; }
+
+# The team's deploy path is infra/ (Dereck). Never mix the two on one instance.
+if [[ -f /etc/frn/config.json ]]; then
+  echo "This instance is managed by infra/ (found /etc/frn/config.json). Deploy with infra/, not backend/deploy/." >&2
+  exit 1
+fi
 
 # --- Node.js (official binary; checksum checked against nodejs.org SHASUMS256) ---
 case "$(uname -m)" in

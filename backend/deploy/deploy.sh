@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# ALTERNATIVE deploy path for a hand-built instance. The team deploys with infra/
+# (push to main, or scripts/infra/deploy.sh); see backend/docs/DEPLOY.md.
+#
 # Build and deploy the backend to EC2 from a terminal or a CI pipeline.
 #
 # 1. Packages the committed backend/ and db/ (git archive, so .env, node_modules
