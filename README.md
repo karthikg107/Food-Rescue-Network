@@ -7,7 +7,7 @@ before a pickup deadline. A cloud computing course project on AWS.
 |---|---|---|
 | Frontend (React + Vite, deployed to S3) | [`frontend/`](frontend/README.md) | Ashok |
 | Backend API on EC2 (Node.js + Express) | [`backend/`](backend/README.md), [API reference](backend/docs/API.md) | Karthik |
-| AWS infrastructure and pipeline | not started; API deploy needs in [backend/docs/DEPLOY.md](backend/docs/DEPLOY.md) | Dereck |
+| AWS infrastructure and pipeline | [`infra/`](infra/README.md) (implemented; AWS deployment pending) | Dereck |
 | Database, expiry Lambda, integration | [`db/`](db/README.md), [`lambda/expiry/`](lambda/expiry/), [`scripts/expiry/`](scripts/expiry/) | Krishna |
 
 - Database ↔ API ↔ frontend contract: [`docs/integration-notes.md`](docs/integration-notes.md)
@@ -18,3 +18,6 @@ before a pickup deadline. A cloud computing course project on AWS.
 - Whole-stack check on your machine (needs Docker): `scripts/e2e-local.sh`
 
 All demo data is fictional. This is a course prototype, not a food-safety service.
+
+AWS setup, deployment workflows, team handoff and the access needed for live
+deployment are documented in [`infra/README.md`](infra/README.md).
