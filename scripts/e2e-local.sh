@@ -5,7 +5,7 @@
 #
 #   1. Postgres 16 (same major version as RDS)
 #   2. db/dbtool.py migrate + seed + check + impact   (Python, like on the laptop/bastion)
-#   3. backend API test suite, then the API server against that database
+#   3. backend API test suite, then the API server (port 8080) against that database
 #   4. frontend unit tests, type check + build, and the contract test that drives
 #      the real API through the frontend's own HTTP client
 #   5. the expiry Lambda handler, signed in as the least-privilege expiry_lambda role
@@ -72,24 +72,21 @@ step "Backend: install and run the API test suite"
 node 'cd /tmp/w/backend && npm ci --no-audit --no-fund --loglevel=error && npm test 2>&1 | tail -n 12'
 
 step "Backend: start the API on the seeded database"
-node "cd /tmp/w/backend && (DATABASE_URL=postgres://foodrescue:$DB_PASSWORD@$DB:5432/foodrescue \
-  DB_SSL=false PORT=3000 LOG_LEVEL=warn CORS_ORIGINS=http://localhost:5173 \
+node "cd /tmp/w/backend && (DB_HOST=$DB DB_PORT=5432 DB_NAME=foodrescue DB_USER=foodrescue \
+  DB_PASSWORD=$DB_PASSWORD DB_SSL=disable PORT=8080 LOG_LEVEL=warn CORS_ORIGINS=http://localhost:5173 \
   nohup node src/server.js >/tmp/api.log 2>&1 &)"
 for _ in $(seq 1 30); do
-  node 'curl -fsS localhost:3000/health >/dev/null 2>&1' && break
+  node 'curl -fsS localhost:8080/health >/dev/null 2>&1' && break
   sleep 1
 done
-node 'curl -fsS localhost:3000/health; echo'
-
-step "Backend migrate.js agrees with dbtool.py's migration history"
-node "cd /tmp/w/backend && DATABASE_URL=postgres://foodrescue:$DB_PASSWORD@$DB:5432/foodrescue node scripts/migrate.js"
+node 'curl -fsS localhost:8080/health; echo'
 
 step "Frontend: install, lint, type check + build, unit tests"
 node 'cd /tmp/w/frontend && npm ci --no-audit --no-fund --loglevel=error && npm run lint --silent && npm run build --silent 2>&1 | tail -n 4 && npx vitest run 2>&1 | tail -n 8'
 
 step "Contract: the frontend HTTP client against the real API (fresh seed)"
 py python db/dbtool.py seed --yes >/dev/null
-node 'cd /tmp/w/frontend && FRN_API_URL=http://localhost:3000 npx vitest run src/api/httpApi.contract.test.ts 2>&1 | tail -n 14'
+node 'cd /tmp/w/frontend && FRN_API_URL=http://localhost:8080 npx vitest run src/api/httpApi.contract.test.ts 2>&1 | tail -n 14'
 
 step "A5: expiry Lambda as the least-privilege expiry_lambda role"
 docker exec "$DB" psql -q -U foodrescue -d foodrescue -c "ALTER ROLE expiry_lambda PASSWORD '$LAMBDA_PASSWORD'"
@@ -99,7 +96,7 @@ lambda_run() {
 }
 first="$(lambda_run)"; echo "$first"
 echo "$first" | grep -q '"expiredListingIds": \[7\]' || { echo "A5 FAILED: listing 7 was not expired" >&2; exit 1; }
-node 'curl -fsS localhost:3000/listings | grep -q "\"id\":7," && exit 1 || echo "listing 7 is not in GET /listings"'
+node 'curl -fsS localhost:8080/listings | grep -q "\"id\":7," && exit 1 || echo "listing 7 is not in GET /listings"'
 
 step "A6: re-running the Lambda is harmless; every consistency check passes"
 second="$(lambda_run)"; echo "$second"
@@ -107,18 +104,18 @@ echo "$second" | grep -q '"expiredCount": 0' || { echo "A6 FAILED: second run ex
 py python db/dbtool.py check
 
 step "A7: impact totals through the API (expired 11 -> 20)"
-impact="$(node 'curl -fsS localhost:3000/admin/impact -H "Authorization: Bearer demo-admin"')"
+impact="$(node 'curl -fsS localhost:8080/admin/impact -H "X-Demo-User: 1"')"
 echo "$impact"
-for kv in '"portions_listed":72' '"portions_reserved":27' '"portions_collected":12' \
-          '"portions_no_show":2' '"portions_expired":20' '"portions_available_now":25'; do
+for kv in '"portionsListed":72' '"portionsReserved":27' '"portionsCollected":12' \
+          '"portionsNoShow":2' '"portionsExpired":20' '"portionsAvailableNow":25'; do
   echo "$impact" | grep -q "$kv" || { echo "A7 FAILED: expected $kv" >&2; exit 1; }
 done
-code="$(node 'curl -s -o /dev/null -w "%{http_code}" localhost:3000/admin/impact -H "Authorization: Bearer demo-alex"')"
+code="$(node 'curl -s -o /dev/null -w "%{http_code}" localhost:8080/admin/impact -H "X-Demo-User: 4"')"
 [ "$code" = 403 ] || { echo "A7b FAILED: recipient got $code from /admin/impact" >&2; exit 1; }
 echo "A7b: recipient gets 403 from /admin/impact"
 
-step "API log check: no tokens in the request log"
-if node 'grep -q "demo-" /tmp/api.log'; then echo "API log contains a demo token" >&2; exit 1; fi
-echo "no tokens in the API log"
+step "API log check: no request bodies in the request log"
+if node 'grep -q "Contract-test rice bowls" /tmp/api.log'; then echo "API log contains a request body" >&2; exit 1; fi
+echo "no request bodies in the API log"
 
 printf '\n\033[1;32mEnd-to-end run passed.\033[0m\n'

@@ -13,10 +13,6 @@ Anything marked **DECIDE** needs a yes from the named owner before we build on i
 | Time | `TIMESTAMPTZ`, stored UTC; API sends ISO-8601 with `Z`; the frontend shows local time | PRD §12 |
 | Expiry Lambda | Python 3.13 + `pg8000`, signs in with **RDS IAM auth** as DB user `expiry_lambda` | No password stored; works in the VPC without a NAT gateway |
 | ACTIVE ↔ FULLY_RESERVED | Set automatically by a DB trigger from `quantity_available` | The API cannot forget it |
-| Migration runners | `db/dbtool.py` and `backend/scripts/migrate.js` share one `schema_migrations` table (version, checksum, advisory lock) | Either can migrate RDS; both refuse an edited migration |
-| Demo sign-in | `Authorization: Bearer <token>`, one public token per seeded account; only the SHA-256 is stored (`users.token_hash`, V004) | Built by Karthik in PR #3; Cognito replaces only `backend/src/auth.js`. Replaces the `X-Demo-User` proposal |
-| Wire format | snake_case JSON wrapped in `{ "data": … }`, as in [`backend/docs/API.md`](../backend/docs/API.md) | Built in PR #3. The frontend keeps camelCase types; `frontend/src/api/httpApi.ts` is the only place that maps between them |
-| Verified end to end | `scripts/e2e-local.sh` (Docker only) runs DB → API → frontend client → Lambda through checks A1–A7 | Run it before merging any contract change |
 
 **DECIDE (Dereck):** create RDS with `--enable-iam-database-authentication` and `--engine postgres`. The DB security group must accept 5432 from the backend EC2 SG; `scripts/expiry/deploy.sh` adds the rule for the Lambda SG itself.
 
@@ -41,15 +37,9 @@ Reservation: `RESERVED → CANCELLED` (recipient, before deadline, if `allow_can
 Browse view (`GET /listings`) = `v_active_listings`: ACTIVE, `quantity_available > 0`, `pickup_end > now()`.
 The view also hides listings that are past deadline but not yet expired, so the browse page is right even between Lambda runs.
 
-## 3. API contract
+## 3. API contract (proposal for Karthik + Ashok)
 
-> **Status (integration branch):** the API in PR #3 implements this contract with
-> snake_case field names inside `{ "data": … }`, e.g. `quantity_available`,
-> `pickup_end`, `allow_cancellation`, nested `location` / `provider`. The examples
-> below show the UI's camelCase view after `httpApi.ts` maps it. The wire reference
-> is [`backend/docs/API.md`](../backend/docs/API.md).
-
-JSON (UI view) uses camelCase. Timestamps are UTC ISO-8601, e.g. `"2026-12-05T18:30:00Z"`.
+JSON uses camelCase. Timestamps are UTC ISO-8601, e.g. `"2026-12-05T18:30:00Z"`.
 
 ### Listing
 ```json
@@ -79,38 +69,21 @@ JSON (UI view) uses camelCase. Timestamps are UTC ISO-8601, e.g. `"2026-12-05T18
 | HTTP | code | when |
 |---|---|---|
 | 400 | `VALIDATION_ERROR` | bad/missing fields, `pickupEnd` not after `pickupStart`, deadline in the past, quantity < 1 |
-| 401 | `UNAUTHORIZED` | no/invalid token |
+| 401 | `UNAUTHENTICATED` | no/invalid user |
 | 403 | `FORBIDDEN` | wrong role or not the owner |
 | 404 | `NOT_FOUND` | unknown id |
 | 409 | `INSUFFICIENT_QUANTITY` | reserve more than available |
-| 409 | `LISTING_NOT_AVAILABLE` | reserve an expired, cancelled, completed or past-deadline listing |
-| 409 | `LISTING_CLOSED` / `LISTING_EXPIRED` | edit a cancelled/completed listing / edit fields after the deadline |
-| 409 | `CANCELLATION_NOT_ALLOWED` | the listing has `allow_cancellation = false` (admins may still cancel) |
-| 409 | `RESERVATION_NOT_CANCELLABLE` / `PICKUP_DEADLINE_PASSED` | reservation not RESERVED / deadline passed |
-| 409 | `RESERVATION_NOT_OPEN` | handoff on a reservation that isn't RESERVED |
+| 409 | `LISTING_NOT_ACTIVE` | reserve/edit an expired, cancelled, completed or past-deadline listing |
+| 409 | `CANCELLATION_NOT_ALLOWED` | reservation not RESERVED, past deadline, or listing disallows it |
 | 409 | `QUANTITY_BELOW_RESERVED` | provider edit would drop offered below what's reserved |
-| 500 | `INTERNAL_ERROR` | anything else (log details server-side, never in the response) |
+| 500 | `INTERNAL` | anything else (log details server-side, never in the response) |
 
-### Endpoints added to the PRD list (built in PR #3)
+### Endpoints added to the PRD list (DECIDE: Karthik)
 - `PATCH /reservations/{id}` body `{"status":"COLLECTED"|"NO_SHOW"}` (provider of that listing, or admin). Needed for user story 4 ("mark a handoff complete").
 - `GET /locations`: lets the browse filter and the provider form fill their dropdowns.
 
-### Auth for the MVP (decided: PR #3 + V004)
-The API reads `Authorization: Bearer <token>`, hashes it and finds the user by `users.token_hash`. Roles are checked server-side. The demo tokens are public and listed in `db/seeds/demo_seed.sql` and `frontend/src/auth/demoUsers.ts`:
-
-| id | user | token |
-|---|---|---|
-| 1 | Demo Admin | `demo-admin` |
-| 2 | North Hall Kitchen | `demo-north-kitchen` |
-| 3 | Riverside Cafe Staff | `demo-riverside-staff` |
-| 4 | Alex | `demo-alex` |
-| 5 | Sam | `demo-sam` |
-| 6 | Campus Pantry | `demo-pantry` |
-
-### Still open
-- **DECIDE (Ashok + Karthik): listing photos.** The form accepts a full image URL, but the API stores S3 keys (`image_key`) and the DB never stores URLs. Until upload-to-S3 is built, the frontend client does **not** send `imageUrl`, so photos entered in the form are not saved. Options: hide the field, or add a presigned-upload endpoint that returns an `image_key`.
-- **Confirm (Karthik):** admins can cancel a reservation even when the listing disallows cancellation (support override). Recipients cannot.
-- **Note:** `GET /admin/impact` reads `v_impact_totals`, which counts a listing as expired once the Lambda has marked it EXPIRED. Single listings already show `EXPIRED` as soon as the deadline passes.
+### Auth for the MVP (DECIDE: team)
+If Cognito isn't ready, the API accepts the header `X-Demo-User: <users.id>` and looks the role up in `users`. Admin endpoints check `role = 'ADMIN'` server-side. The frontend user switcher only lists the seeded demo accounts.
 
 ## 4. SQL recipes for the API
 
@@ -127,7 +100,7 @@ UPDATE listings
    AND quantity_available >= $2
 RETURNING id, quantity_available, status;
 -- 0 rows → ROLLBACK, then SELECT status, quantity_available, pickup_end FROM listings WHERE id = $1
---          to choose NOT_FOUND / LISTING_NOT_AVAILABLE / INSUFFICIENT_QUANTITY.
+--          to choose NOT_FOUND / LISTING_NOT_ACTIVE / INSUFFICIENT_QUANTITY.
 INSERT INTO reservations (listing_id, recipient_id, quantity)
 VALUES ($1, $3, $2) RETURNING *;
 COMMIT;

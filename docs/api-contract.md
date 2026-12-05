@@ -9,12 +9,9 @@ The frontend side lives in `frontend/src/api/types.ts` (shapes) and
 
 ## Already adopted from integration-notes
 
-- Numeric IDs (`BIGINT` → JSON number), UTC ISO-8601 timestamps.
-- The UI types are camelCase. The API (PR #3) sends snake_case inside
-  `{ "data": … }`; `src/api/httpApi.ts` maps both ways, so pages never see it.
-- Demo sign-in: `Authorization: Bearer <token>`, one public token per seeded
-  account (`DEMO_TOKENS` in `src/auth/demoUsers.ts`, hashes in
-  `db/seeds/demo_seed.sql`). The switcher lists the six seeded users (IDs 1–6).
+- Numeric IDs (`BIGINT` → JSON number), camelCase JSON, UTC ISO-8601 timestamps.
+- Demo identity header `X-Demo-User: <users.id>`; the accounts in the switcher
+  are the six seeded users (IDs 1–6).
 - `Listing.allowCancellation`: the Cancel button only shows when it's true.
 - `POST /listings/{id}/reservations` returns `201 { reservation, listing }`.
 - `PATCH /reservations/{id}` with `{ "status": "COLLECTED" | "NO_SHOW" }`.
@@ -24,11 +21,6 @@ The frontend side lives in `frontend/src/api/types.ts` (shapes) and
 - Impact totals as in `v_impact_totals`.
 
 ## Requests for the API (Karthik to confirm)
-
-Status after integration (`krishna/integration`): 1, 2, 4, 5, 6 and 7 are built
-(7 as snake_case, mapped in `httpApi.ts`). 3 maps to `pickup_before` +
-`pickup_after` on the API. Photo URLs are still open: see integration-notes §3,
-"Still open".
 
 | # | Request | Why | If not done |
 |---|---|---|---|
@@ -61,6 +53,31 @@ this becomes an upload step that returns an `imageKey`.
 ## Infrastructure (Dereck)
 
 - CORS on the API must allow the S3 site's origin, the methods
-  `GET, POST, PATCH, DELETE`, and the headers `Content-Type, Authorization`
-  (the backend's `CORS_ORIGINS` setting).
+  `GET, POST, PATCH, DELETE`, and the headers `Content-Type, X-Demo-User`.
 - The S3 website must use `index.html` as both the index and error document.
+
+## Backend answers (Karthik, PR #3)
+
+All seven requests are implemented as asked. Details are in `backend/docs/API.md`.
+
+| # | Answer |
+|---|---|
+| 1 | Yes. `providerName` on every listing; `recipientName` on reservations. |
+| 2 | Yes. `GET /me/reservations`, newest first. |
+| 3 | Yes. `availableAt` keeps listings whose window is open then (`pickup_start <= t < pickup_end`). The API doesn't support Krishna's `pickup_end <= $2` filter, because nothing uses it. |
+| 4 | Yes. Any `ListingInput` fields and/or `status`, in one request; fields apply first. |
+| 5 | `DELETE /reservations/{id}` returns `200 { reservation, listing }`. |
+| 6 | Yes. `409 RESERVATION_NOT_OPEN`. |
+| 7 | Yes, plus `listingsByStatus`, `listingsTotal` and a `label`. |
+
+Integration-notes items for the backend owner: the `DB_*` variable names, the
+`X-Demo-User` header, `PATCH /reservations/{id}` and `GET /locations` are all
+adopted as proposed. The API listens on port **8080**.
+
+Two things to know:
+
+- **`imageUrl`**: the API stores S3 keys only (integration-notes section 3). So it
+  accepts `https://` links inside the photo bucket (`IMAGE_BASE_URL`) and rejects
+  other links with `400`, with a readable message. Until the bucket exists, leave
+  the photo empty.
+- **Reservations are recipient-only.** That matches the mock; an admin gets 403.

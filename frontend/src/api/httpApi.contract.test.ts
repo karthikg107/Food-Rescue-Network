@@ -2,7 +2,7 @@
 // freshly seeded database (db/seeds/demo_seed.sql). Skipped unless FRN_API_URL
 // is set. The demo checklist (docs/demo-checklist.md, section 1) explains each ID.
 //
-//   FRN_API_URL=http://localhost:3000 npx vitest run src/api/httpApi.contract.test.ts
+//   FRN_API_URL=http://localhost:8080 npx vitest run src/api/httpApi.contract.test.ts
 import { describe, expect, it } from 'vitest';
 import { setActingUser } from '../auth/demoUsers';
 import { createHttpApi } from './httpApi';

@@ -17,9 +17,7 @@ RestartSec=3
 StandardOutput=append:/var/log/food-rescue/api.log
 StandardError=append:/var/log/food-rescue/api.log
 
-# Allow binding port 80 without running as root.
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=
 
 # Hardening
 NoNewPrivileges=true

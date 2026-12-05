@@ -1,243 +1,116 @@
-# Food Rescue Network API
+# Food Rescue Network API: reference
 
-REST API for the PRD's listing and reservation workflow. JSON in, JSON out. All
-timestamps are ISO-8601 in UTC (`2026-12-05T18:00:00.000Z`). Show them in the
-user's local time in the frontend.
+This is the backend's implementation of the team contract:
 
-Base URL: `http://localhost:3000` locally, or the EC2 instance's address in AWS.
+- `docs/integration-notes.md` section 3 (Krishna): shapes, error codes, status rules.
+- `docs/api-contract.md` (Ashok): what the frontend needs on top.
+- `frontend/src/api/types.ts`: the TypeScript shapes the frontend uses.
 
-## Authentication
+If this file and those disagree, the contract wins. Fix whichever is wrong in
+a PR, with the other owners as reviewers.
 
-Send a bearer token: `Authorization: Bearer <token>`.
+Base URL: `http://localhost:8080` locally; `http://<ec2-public-dns>:8080` on AWS.
+JSON in camelCase. IDs are JSON numbers. Timestamps are UTC ISO-8601 (`2026-12-05T18:30:00.000Z`).
+Successful responses are the bare object or array, with no wrapper.
 
-For the MVP, users are seeded demo accounts (`db/seeds/demo_seed.sql`). The
-database stores only SHA-256 hashes of their tokens (`users.token_hash`, migration V004):
+## Identity
 
-| Token | User | Role |
-|---|---|---|
-| `demo-admin` | Demo Admin (id 1) | ADMIN |
-| `demo-north-kitchen` | North Hall Kitchen (id 2, North Hall Dining) | PROVIDER |
-| `demo-riverside-staff` | Riverside Cafe Staff (id 3, Riverside Cafe) | PROVIDER |
-| `demo-alex` | Alex (id 4) | RECIPIENT |
-| `demo-sam` | Sam (id 5) | RECIPIENT |
-| `demo-pantry` | Campus Pantry (id 6) | RECIPIENT |
+Send `X-Demo-User: <users.id>`. The API looks up the role in `users`. Seeded accounts
+(`db/seeds/demo_seed.sql`): 1 admin; 2 and 3 providers (North Hall, Riverside);
+4, 5 and 6 recipients.
 
-These tokens are public demo credentials, so keep the demo environment
-controlled. To move to Cognito, change only `src/auth.js` (see the comment there).
+This is demo identity, **not authentication**: anyone who can reach the API can
+act as any account. Keep the demo environment controlled. Cognito would replace
+`src/auth.js` only.
 
-Endpoints marked *public* need no token. A missing or invalid token on a protected
-endpoint returns `401`, and the wrong role returns `403`.
+Public endpoints work without the header: `/health`, `/locations`, `GET /listings`,
+`GET /listings/{id}`.
 
 ## Errors
 
-Every error uses one shape:
-
 ```json
-{ "error": { "code": "INSUFFICIENT_QUANTITY", "message": "Only 3 portion(s) are left; you asked for 5." } }
+{ "error": { "code": "INSUFFICIENT_QUANTITY", "message": "Only 3 portions left.", "details": { "available": 3 } } }
 ```
 
-Validation errors (`400 VALIDATION_ERROR`) add `details: [{ "field": "pickup_end", "message": "..." }]`.
+`message` is one readable sentence the UI can show as written. `details` is optional.
 
 | HTTP | code | When |
 |---|---|---|
-| 400 | `VALIDATION_ERROR` | Bad or missing fields, unknown fields, bad query params |
-| 400 | `INVALID_JSON` | Body isn't valid JSON |
-| 401 | `UNAUTHORIZED` | No token, or the token is invalid |
-| 403 | `FORBIDDEN` | Wrong role, or not your listing/reservation |
-| 404 | `NOT_FOUND` | Unknown ID or route |
-| 409 | `INSUFFICIENT_QUANTITY` | Asked for more portions than remain |
-| 409 | `LISTING_NOT_AVAILABLE` | Listing is EXPIRED, CANCELLED or COMPLETED |
-| 409 | `QUANTITY_BELOW_RESERVED` | Edit would drop quantity below portions already reserved |
-| 409 | `LISTING_CLOSED` | Listing is CANCELLED/COMPLETED and can't change |
-| 409 | `LISTING_EXPIRED` | Deadline passed; only `status` COMPLETED/CANCELLED allowed |
-| 409 | `RESERVATION_NOT_CANCELLABLE` | Reservation is not in RESERVED |
-| 409 | `CANCELLATION_NOT_ALLOWED` | The listing has `allow_cancellation: false` (admins may still cancel) |
-| 409 | `PICKUP_DEADLINE_PASSED` | Too late to cancel |
-| 409 | `RESERVATION_NOT_OPEN` | Handoff already recorded |
+| 400 | `VALIDATION_ERROR` | Bad/missing/unknown fields, bad JSON, bad query. `details` is `[{field, message}]` |
+| 401 | `UNAUTHENTICATED` | Missing or unknown `X-Demo-User` on a protected endpoint |
+| 403 | `FORBIDDEN` | Wrong role, or not your listing |
+| 404 | `NOT_FOUND` | Unknown ID or route; also someone else's reservation |
+| 409 | `INSUFFICIENT_QUANTITY` | Asked for more than is left. `details: {available}` |
+| 409 | `LISTING_NOT_ACTIVE` | Reserve or edit an expired, cancelled, completed or past-deadline listing |
+| 409 | `CANCELLATION_NOT_ALLOWED` | Reservation not RESERVED, deadline passed, or listing disallows cancelling |
+| 409 | `QUANTITY_BELOW_RESERVED` | Edit would drop `quantityOffered` below what's reserved. `details: {reserved}` |
+| 409 | `RESERVATION_NOT_OPEN` | Handoff on a reservation that isn't RESERVED |
 | 413 | `PAYLOAD_TOO_LARGE` | Body over 32 KB |
-| 500 | `INTERNAL_ERROR` | Bug; details are in the server log under the response's `X-Request-Id` |
+| 500 | `INTERNAL` | Anything else; details go to the server log only (matched by the `X-Request-Id` header) |
 
-Every response carries an `X-Request-Id` header that matches the server log line.
+## Shapes
 
-## Statuses
-
-Listing: `ACTIVE`, `FULLY_RESERVED`, `EXPIRED`, `CANCELLED`, `COMPLETED`.
-Reservation: `RESERVED`, `CANCELLED`, `COLLECTED`, `NO_SHOW`.
-
-When a listing's `pickup_end` has passed, the API reports it as `EXPIRED` and
-refuses reservations, even if the expiry Lambda hasn't yet written `EXPIRED` to
-the row.
-
-## Listing object
-
+**Listing**:
 ```json
-{
-  "id": 1,
-  "title": "Vegetable pasta trays",
-  "description": "Penne with roasted vegetables. Bring a container.",
-  "status": "ACTIVE",
-  "quantity_offered": 20,
-  "quantity_available": 18,
-  "quantity_reserved": 2,
-  "pickup_start": "2026-12-05T16:00:00.000Z",
-  "pickup_end": "2026-12-05T19:30:00.000Z",
-  "location": { "id": 1, "name": "North Hall", "description": "Ground floor pickup counter, north entrance" },
-  "provider": { "id": 2, "name": "North Hall Cafeteria" },
-  "allow_cancellation": true,
-  "image_key": "listings/1/photo.jpg",
-  "image_url": "https://<bucket>.s3.<region>.amazonaws.com/listings/1/photo.jpg",
-  "created_at": "...",
-  "updated_at": "..."
-}
+{ "id": 1, "providerId": 2, "providerName": "North Hall Kitchen", "locationId": 1, "locationName": "North Hall Dining",
+  "title": "Veggie wraps", "description": "…", "quantityOffered": 20, "quantityAvailable": 17,
+  "pickupStart": "…", "pickupEnd": "…", "imageUrl": null, "allowCancellation": true, "status": "ACTIVE",
+  "createdAt": "…", "updatedAt": "…" }
 ```
+`status` reads `EXPIRED` once `pickupEnd` has passed, even before the expiry
+Lambda has updated the row.
 
-`quantity_reserved` = offered − available. It counts reserved, collected and
-no-show portions. `image_url` is `null` unless `IMAGE_BASE_URL` is configured and
-the listing has an `image_key`.
+**Reservation**: `{ "id", "listingId", "recipientId", "recipientName", "quantity", "status", "createdAt", "updatedAt" }`.
+
+**ListingInput** (body of `POST /listings`; any subset for `PATCH`):
+```json
+{ "title": "Veggie wraps", "description": "…", "quantityOffered": 20, "locationId": 1,
+  "pickupStart": "2026-12-05T17:30:00.000Z", "pickupEnd": "2026-12-05T21:00:00.000Z",
+  "imageUrl": null, "allowCancellation": true }
+```
+Rules: `title` 1–120 characters; `description` ≤2000 (optional); `quantityOffered`
+1–1000; `locationId` must be an active location; `pickupStart` optional on create
+(defaults to now); `pickupEnd` in the future and after `pickupStart`;
+`allowCancellation` defaults to true. Unknown fields are rejected.
+
+**imageUrl**: the database stores S3 keys, never URLs. The API accepts
+`https://` links inside the photo bucket (`IMAGE_BASE_URL`), stores the key, and
+returns `IMAGE_BASE_URL + key`. Other links get `400`. Until a bucket is
+configured, only `null` is accepted.
 
 ## Endpoints
 
-### `GET /health` (public)
-`200 {"status":"ok","db":"ok","version":"...","uptime_s":12,"time":"..."}`, or
-`503` with `"db":"unavailable"` when the database can't be reached.
+| Method | Path | Who | Returns |
+|---|---|---|---|
+| GET | `/health` | public | `200 {status, db, version, uptimeSeconds, time}`, or `503` when the DB is down |
+| GET | `/locations` | public | `Location[]` (`{id, name, description}`), active only |
+| GET | `/listings?locationId=&availableAt=` | public | `Listing[]` from `v_active_listings`, soonest deadline first. `availableAt`: pickup window open then (`pickupStart <= t < pickupEnd`) |
+| GET | `/listings/{id}` | public | `Listing`, any status |
+| POST | `/listings` | PROVIDER, ADMIN | `201 Listing`. An admin creates as themselves, or adds `providerId` to create for a provider |
+| PATCH | `/listings/{id}` | owner, ADMIN | `Listing`. Any ListingInput fields and/or `status: CANCELLED \| COMPLETED`; fields apply first. Only ACTIVE/FULLY_RESERVED listings before the deadline can change. CANCELLED also cancels open reservations |
+| POST | `/listings/{id}/reservations` | RECIPIENT | `201 {reservation, listing}`. `{quantity}` 1–100. Atomic, so it never oversells |
+| DELETE | `/reservations/{id}` | own RECIPIENT, ADMIN | `200 {reservation, listing}`. Portions go back unless the listing was cancelled |
+| PATCH | `/reservations/{id}` | listing's PROVIDER, ADMIN | `Reservation`. `{status: COLLECTED \| NO_SHOW}`, only from RESERVED |
+| GET | `/me` | any user | `{id, displayName, role, locationId}` |
+| GET | `/me/reservations` | any user | `(Reservation & {listing})[]`, newest first |
+| GET | `/provider/listings` | PROVIDER, ADMIN | `(Listing & {reservations})[]`, every status, latest deadline first. Admin: all listings, or `?providerId=` |
+| GET | `/admin/impact` | ADMIN | `v_impact_totals` in camelCase, below |
 
-### `GET /locations` (public)
-Active pickup locations: `{"data":[{"id":1,"name":"North Hall","description":"..."}]}`.
-
-### `GET /listings` (public)
-The default browse view: `ACTIVE` listings that still have portions and a future
-deadline, soonest deadline first.
-
-| Query | Meaning |
-|---|---|
-| `location_id` | Only this location |
-| `pickup_after` | ISO time; pickup window ends at or after it |
-| `pickup_before` | ISO time; pickup window starts at or before it |
-| `limit` | 1–100, default 50 |
-| `offset` | default 0 |
-
-Response: `{"data":[Listing...], "page":{"limit":50,"offset":0,"has_more":false}}`.
-
-### `GET /listings/{id}` (public)
-`{"data": Listing}` for any status.
-
-### `POST /listings` (PROVIDER, ADMIN)
+**Impact**:
 ```json
-{
-  "title": "Bagels",                      // required, 1–120 chars
-  "description": "Assorted",              // optional, ≤2000 chars
-  "quantity_offered": 12,                 // required, 1–1000
-  "location_id": 1,                       // required, active location
-  "pickup_start": "2026-12-05T17:00:00Z", // optional, defaults to now; before pickup_end
-  "pickup_end": "2026-12-05T19:00:00Z",   // required, in the future
-  "image_key": "listings/abc.jpg",        // optional S3 key
-  "allow_cancellation": true,             // optional, default true: may recipients cancel?
-  "provider_id": 2                        // ADMIN only, and required for admins
-}
+{ "label": "Demo/project totals (fictional data, counted in portions)",
+  "portionsListed": 72, "portionsReserved": 27, "portionsCollected": 12, "portionsNoShow": 2,
+  "portionsExpired": 11, "portionsAvailableNow": 25,
+  "listingsByStatus": { "ACTIVE": 3, "FULLY_RESERVED": 1, "EXPIRED": 1, "CANCELLED": 1, "COMPLETED": 1 },
+  "listingsTotal": 7, "generatedAt": "…" }
 ```
-`201` with `{"data": Listing}` and a `Location` header. Unknown fields are rejected.
+These are the freshly seeded values in `docs/demo-checklist.md`. The figures
+come straight from the view, so they count the statuses stored in the database.
+Listing 7 counts as ACTIVE until the Lambda runs; after that, `portionsExpired` is 20.
 
-### `PATCH /listings/{id}` (owner PROVIDER, ADMIN)
-Send any of `title`, `description`, `quantity_offered`, `location_id`, `allow_cancellation`,
-`pickup_start`, `pickup_end`, `image_key` (null clears it). Or close the listing
-with **only** `{"status":"CANCELLED"}` or `{"status":"COMPLETED"}`.
+## Notifications
 
-- `quantity_offered` can't go below the portions already reserved
-  (`409 QUANTITY_BELOW_RESERVED`). Availability is recalculated, and the status
-  switches between ACTIVE and FULLY_RESERVED to match.
-- `CANCELLED` also cancels the listing's open (`RESERVED`) reservations.
-- After the deadline only the status change is allowed. CANCELLED and COMPLETED
-  listings are final.
-
-`200 {"data": Listing}`.
-
-### `POST /listings/{id}/reservations` (RECIPIENT, ADMIN)
-`{"quantity": 2}` (1–100). Checks and decrements availability atomically, so
-concurrent requests can never oversell. Taking the last portion sets the listing
-to FULLY_RESERVED.
-
-`201`:
-```json
-{ "data": { "reservation": { "id": 7, "listing_id": 1, "recipient_id": 4, "quantity": 2, "status": "RESERVED", "created_at": "...", "updated_at": "..." },
-            "listing": Listing } }
-```
-After the commit, the API publishes an SNS message if `SNS_TOPIC_ARN` is set.
-Notification failures never fail the reservation.
-
-### `DELETE /reservations/{id}` (own reservation as RECIPIENT, or ADMIN)
-Cancels a `RESERVED` reservation before the pickup deadline. If the listing is
-still open, its portions are returned (a FULLY_RESERVED listing goes back to ACTIVE).
-
-`200 {"data":{"reservation":{...,"status":"CANCELLED"},"quantity_restored":2}}`.
-
-### `PATCH /reservations/{id}` (listing's PROVIDER, ADMIN)
-Records the handoff: `{"status":"COLLECTED"}` or `{"status":"NO_SHOW"}`. Only
-from `RESERVED`. This works after the deadline but not on a cancelled listing.
-`200 {"data": Reservation}`.
-
-### `GET /me` (any signed-in user)
-`{"data":{"id":4,"display_name":"Alex","role":"RECIPIENT"}}`. Use it to decide which screens to show.
-
-### `GET /me/reservations` (any signed-in user)
-The user's reservations, newest first (up to 200):
-```json
-{ "data": [ { "id": 1, "listing_id": 1, "recipient_id": 4, "quantity": 2, "status": "RESERVED", "can_cancel": true,
-              "created_at": "...", "updated_at": "...", "listing": Listing } ] }
-```
-
-### `GET /provider/listings` (PROVIDER, ADMIN)
-The provider's listings in every status, latest deadline first. Each listing
-carries its reservations:
-`{"data":[{...Listing, "reservations":[{...Reservation, "recipient_name":"Alex"}]}]}`.
-Query: `status` (filters on the reported status). Admins can add `provider_id`;
-without it, they see every listing.
-
-### `GET /admin/impact` (ADMIN)
-```json
-{ "data": {
-  "label": "Demo/project totals (fictional data, counted in portions)",
-  "portions_listed": 72,
-  "portions_reserved": 27,
-  "portions_collected": 12,
-  "portions_no_show": 2,
-  "portions_expired": 20,
-  "portions_available_now": 25,
-  "listings": 7,
-  "listings_by_status": { "ACTIVE": 2, "FULLY_RESERVED": 1, "EXPIRED": 2, "CANCELLED": 1, "COMPLETED": 1 },
-  "generated_at": "..."
-} }
-```
-(Fresh demo seed after one expiry run.) The figures come from the database view
-`v_impact_totals` (db/migrations/V002), the same one `dbtool.py impact` and the
-demo checklist use. *Listed* = `quantity_offered` of listings that aren't cancelled.
-*Reserved* = reservations not cancelled (reserved, collected and no-show).
-*Expired* = portions still available when the expiry job marked a listing EXPIRED.
-*Available now* = what recipients can reserve right now. Statuses are the stored
-ones, so a listing past its deadline counts as expired once the Lambda has run.
-Totals are in portions only; the API doesn't convert them to weight or carbon.
-
-## Notes for teammates
-
-**Frontend (Ashok)**
-- Set the API base URL from your `.env` (e.g. `VITE_API_URL`). The API's
-  `CORS_ORIGINS` must include your dev server and S3 site origins.
-- For the demo, a "sign in as" picker that stores one of the tokens above is enough.
-- Reservation response = the new reservation plus the updated listing, so you can
-  refresh the card without another request.
-- Show `error.message` to users; branch on `error.code`.
-
-**Database and expiry Lambda (Krishna)**
-- Done in the integration branch: the API runs on the shared `db/migrations`
-  (V001–V004) and `db/seeds/demo_seed.sql`; `scripts/migrate.js` shares
-  `dbtool.py`'s migration history. Add new `V###__name.sql` files rather than
-  editing applied ones. The API relies on the column names in `src/serialize.js`
-  and `src/routes`.
-- An idempotent expiry update compatible with the API:
-  ```sql
-  UPDATE listings SET status = 'EXPIRED', updated_at = now()
-   WHERE status IN ('ACTIVE', 'FULLY_RESERVED') AND pickup_end <= now();
-  ```
-  The affected row count is the "number processed" to log. Run it again and it
-  touches nothing: EXPIRED, CANCELLED and COMPLETED rows never match.
-
-**Infrastructure (Dereck)**: see [DEPLOY.md](DEPLOY.md).
+After a reservation commits, the API publishes a short message to SNS if
+`SNS_TOPIC_ARN` is set. The message contains listing details only, no recipient
+data. A failed publish is logged and never fails the reservation. The expiry
+Lambda can't reach SNS, so this is the project's only notification path.

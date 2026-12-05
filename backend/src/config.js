@@ -3,62 +3,54 @@
 const fs = require('node:fs');
 
 /**
- * Configuration comes from environment variables. On EC2, set SSM_PARAMETER_PREFIX
- * (e.g. /food-rescue/prod/api/) and the service loads its secrets from AWS Systems
- * Manager Parameter Store at startup, so they are never written to disk or Git.
- * Parameter names under the prefix map to env var names, e.g.
- *   /food-rescue/prod/api/DATABASE_URL  ->  DATABASE_URL
- * Values already in the environment win over Parameter Store.
+ * Configuration comes from environment variables. The database variables are
+ * the same ones db/dbtool.py uses (docs/integration-notes.md section 1):
+ *   DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD,
+ *   DB_SSL = disable | require | verify,  DB_SSL_CA = CA bundle path for verify
+ *
+ * On EC2, leave DB_PASSWORD unset and set DB_PASSWORD_SSM_PARAM (e.g.
+ * /frn/db/app-password). The API reads that SecureString from SSM Parameter
+ * Store at startup, so the password is never written to disk or Git.
  */
-async function loadFromParameterStore(prefix, region) {
-  const { SSMClient, GetParametersByPathCommand } = require('@aws-sdk/client-ssm');
+async function loadDbPasswordFromSsm(name, region) {
+  const { SSMClient, GetParameterCommand } = require('@aws-sdk/client-ssm');
   const client = new SSMClient({ region });
-  const loaded = [];
-  let NextToken;
-  do {
-    const page = await client.send(new GetParametersByPathCommand({
-      Path: prefix, WithDecryption: true, Recursive: false, NextToken,
-    }));
-    for (const p of page.Parameters ?? []) {
-      const key = p.Name.slice(prefix.length);
-      if (/^[A-Z][A-Z0-9_]*$/.test(key) && process.env[key] === undefined) {
-        process.env[key] = p.Value;
-        loaded.push(key);
-      }
-    }
-    NextToken = page.NextToken;
-  } while (NextToken);
-  return loaded; // names only, never values
+  const out = await client.send(new GetParameterCommand({ Name: name, WithDecryption: true }));
+  return out.Parameter.Value;
+}
+
+function sslOptions(env) {
+  const mode = (env.DB_SSL ?? 'disable').toLowerCase();
+  if (mode === 'disable') return false;
+  // Encrypted, certificate not checked (same meaning as in dbtool.py).
+  if (mode === 'require') return { rejectUnauthorized: false };
+  if (mode === 'verify') {
+    if (!env.DB_SSL_CA) throw new Error('DB_SSL=verify needs DB_SSL_CA (path to the RDS CA bundle)');
+    return { rejectUnauthorized: true, ca: fs.readFileSync(env.DB_SSL_CA, 'utf8') };
+  }
+  throw new Error(`DB_SSL must be disable, require or verify (got "${mode}")`);
 }
 
 function buildConfig(env = process.env) {
-  const sslMode = (env.DB_SSL ?? 'false').toLowerCase();
-  let ssl = false;
-  if (sslMode === 'true' || sslMode === 'require') {
-    ssl = { rejectUnauthorized: true };
-    if (env.DB_SSL_CA_PATH) ssl.ca = fs.readFileSync(env.DB_SSL_CA_PATH, 'utf8');
-  }
-
-  const db = env.DATABASE_URL
-    ? { connectionString: env.DATABASE_URL }
-    : {
-        host: env.PGHOST ?? 'localhost',
-        port: Number(env.PGPORT ?? 5433),
-        user: env.PGUSER ?? 'postgres',
-        password: env.PGPASSWORD,
-        database: env.PGDATABASE ?? 'food_rescue',
-      };
-
   return {
-    port: Number(env.PORT ?? 3000),
+    port: Number(env.PORT ?? 8080),
     host: env.HOST ?? '0.0.0.0',
     nodeEnv: env.NODE_ENV ?? 'development',
-    // Comma-separated origins allowed to call the API from a browser (the S3 site URL).
+    // Comma-separated browser origins allowed to call the API (the S3 site, the Vite dev server).
     corsOrigins: (env.CORS_ORIGINS ?? 'http://localhost:5173')
       .split(',').map((s) => s.trim()).filter(Boolean),
-    db: { ...db, ssl, max: Number(env.DB_POOL_MAX ?? 10) },
-    // Public base URL for listing photos, e.g. https://<bucket>.s3.<region>.amazonaws.com/
-    imageBaseUrl: env.IMAGE_BASE_URL ?? null,
+    db: {
+      host: env.DB_HOST ?? 'localhost',
+      port: Number(env.DB_PORT ?? 5432),
+      database: env.DB_NAME ?? 'foodrescue',
+      user: env.DB_USER ?? 'foodrescue',
+      password: env.DB_PASSWORD,
+      ssl: sslOptions(env),
+      max: Number(env.DB_POOL_MAX ?? 10),
+      application_name: 'frn-api',
+    },
+    // Base URL of the photo bucket. imageUrl = IMAGE_BASE_URL + listings.image_key.
+    imageBaseUrl: env.IMAGE_BASE_URL ? env.IMAGE_BASE_URL.replace(/\/*$/, '/') : null,
     snsTopicArn: env.SNS_TOPIC_ARN || null,
     awsRegion: env.AWS_REGION ?? env.AWS_DEFAULT_REGION ?? 'us-east-1',
     logLevel: env.LOG_LEVEL ?? 'info',
@@ -66,13 +58,14 @@ function buildConfig(env = process.env) {
 }
 
 async function loadConfig() {
-  let loadedParams = [];
-  const prefix = process.env.SSM_PARAMETER_PREFIX;
-  if (prefix) {
+  const param = process.env.DB_PASSWORD_SSM_PARAM;
+  let passwordSource = process.env.DB_PASSWORD ? 'env' : 'none';
+  if (param && !process.env.DB_PASSWORD) {
     const region = process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
-    loadedParams = await loadFromParameterStore(prefix.endsWith('/') ? prefix : `${prefix}/`, region);
+    process.env.DB_PASSWORD = await loadDbPasswordFromSsm(param, region);
+    passwordSource = 'ssm';
   }
-  return { config: buildConfig(), loadedParams };
+  return { config: buildConfig(), passwordSource };
 }
 
 module.exports = { buildConfig, loadConfig };

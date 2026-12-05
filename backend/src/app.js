@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
-const { authenticate } = require('./auth');
+const { identify } = require('./auth');
 const { notFoundHandler, makeErrorHandler } = require('./errors');
 const { listingsRouter } = require('./routes/listings');
 const {
@@ -18,7 +18,7 @@ function requestLogger(logger) {
     res.set('X-Request-Id', req.id);
     const start = process.hrtime.bigint();
     res.on('finish', () => {
-      // Log the path only: no query string, body, or headers (tokens live in headers).
+      // Log the path only: no query string, body or headers.
       const fields = {
         requestId: req.id,
         method: req.method,
@@ -45,7 +45,7 @@ function createApp({ pool, config, logger, notifier }) {
   app.use(cors({
     origin: config.corsOrigins,
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
-    allowedHeaders: ['Authorization', 'Content-Type', 'X-Request-Id'],
+    allowedHeaders: ['Content-Type', 'X-Demo-User', 'X-Request-Id'],
     exposedHeaders: ['X-Request-Id', 'Location'],
     maxAge: 600,
   }));
@@ -53,7 +53,7 @@ function createApp({ pool, config, logger, notifier }) {
 
   const deps = { pool, config, logger, notifier };
   app.use('/health', healthRouter(deps));
-  app.use(authenticate(pool));
+  app.use(identify(pool));
   app.use('/locations', locationsRouter(deps));
   app.use('/listings', listingsRouter(deps));
   app.use('/reservations', reservationsRouter(deps));

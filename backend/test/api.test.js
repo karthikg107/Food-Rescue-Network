@@ -1,22 +1,11 @@
 'use strict';
 
 /**
- * End-to-end API tests against a real throwaway Postgres (embedded-postgres),
- * using the shared schema (db/migrations V001-V004) and the shared demo seed
- * (db/seeds/demo_seed.sql). They cover the PRD section 14 acceptance checks that
- * belong to the API; test names carry the matching docs/demo-checklist.md IDs.
- *
- * Demo seed, for reading the assertions below:
- *   users      1 admin, 2 North Hall Kitchen (PROVIDER, loc 1), 3 Riverside Cafe Staff
- *              (PROVIDER, loc 2), 4 Alex, 5 Sam, 6 Campus Pantry (RECIPIENTs)
- *   listings   1 Veggie wraps 20/17 ACTIVE (prov 2)      2 Lentil soup 12/8 ACTIVE (prov 3)
- *              3 Fruit cups 6/0 FULLY_RESERVED, no cancellation (prov 2)
- *              4 Pasta trays COMPLETED (prov 3)           5 Bagels 15/11 EXPIRED (prov 2)
- *              6 Salad bowls CANCELLED (prov 2)           7 Blueberry muffins 9/9 ACTIVE but
- *                                                           past its deadline (prov 3)
- *   reservations 1 L1 Alex 3 RESERVED, 2 L1 Sam 2 CANCELLED, 3 L2 Pantry 4 RESERVED,
- *              4 L3 Alex 2, 5 L3 Pantry 4 (RESERVED), 6-8 L4 COLLECTED/COLLECTED/NO_SHOW,
- *              9 L5 Sam 4 COLLECTED
+ * End-to-end API tests against a real throwaway Postgres (embedded-postgres)
+ * running Krishna's migrations (db/migrations) and demo seed
+ * (db/seeds/demo_seed.sql). The acceptance cases follow docs/demo-checklist.md
+ * section 1, and the JSON shapes follow docs/integration-notes.md section 3 and
+ * docs/api-contract.md.
  */
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
@@ -28,33 +17,45 @@ const EmbeddedPostgres = require('embedded-postgres').default;
 const { buildConfig } = require('../src/config');
 const { createPool } = require('../src/db');
 const { createApp } = require('../src/app');
-const { migrate } = require('../scripts/migrate');
+const { migrate, seed } = require('../scripts/dev-db');
 
-// Public demo tokens from db/seeds/demo_seed.sql (only their hashes are stored).
-const TOKENS = {
-  admin: 'demo-admin',
-  north: 'demo-north-kitchen',
-  riverside: 'demo-riverside-staff',
-  alex: 'demo-alex',
-  sam: 'demo-sam',
-  pantry: 'demo-pantry',
-};
+// Demo accounts from db/seeds/demo_seed.sql
+const ADMIN = 1; const NORTH = 2; const RIVERSIDE = 3; const ALEX = 4; const SAM = 5; const PANTRY = 6;
+const IMAGE_BASE = 'https://frn-photos.s3.us-east-1.amazonaws.com/';
 
 let pg; let pool; let server; let baseUrl; let dataDir;
+let tearingDown = false;
+const poolErrors = [];
+
+/** Ask the OS for a free TCP port for the temporary Postgres. */
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = require('node:net').createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => { const { port } = srv.address(); srv.close(() => resolve(port)); });
+  });
+}
 const notifications = [];
 const logs = [];
 
 before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'frn-test-pg-'));
-  const port = 15000 + Math.floor(Math.random() * 2000);
-  pg = new EmbeddedPostgres({ databaseDir: dataDir, port, user: 'postgres', password: 'postgres', persistent: false, onLog: () => {} });
+  const port = await freePort();
+  pg = new EmbeddedPostgres({ databaseDir: dataDir, port, user: 'foodrescue', password: 'localdev', persistent: false, onLog: () => {} });
   await pg.initialise();
   await pg.start();
-  await pg.createDatabase('food_rescue_test');
+  await pg.createDatabase('foodrescue_test');
 
-  const config = buildConfig({ PGPORT: String(port), PGPASSWORD: 'postgres', PGDATABASE: 'food_rescue_test' });
+  const config = buildConfig({
+    DB_PORT: String(port), DB_PASSWORD: 'localdev', DB_NAME: 'foodrescue_test', IMAGE_BASE_URL: IMAGE_BASE,
+  });
   pool = createPool({ ...config.db, max: 30 });
-  await migrate(pool, { log: () => {} });
+  // Stopping Postgres terminates idle pooled connections, and the pool emits
+  // 'error' for each. Without a listener that crashes the test process (the API
+  // server attaches one in server.js). Ignore them during teardown only; any
+  // pool error while tests run is a real failure.
+  pool.on('error', (err) => { if (!tearingDown) poolErrors.push(err); });
+  await migrate(pool);
 
   const logger = Object.fromEntries(['debug', 'info', 'warn', 'error'].map((l) => [l, (msg, f) => logs.push({ l, msg, ...f })]));
   const notifier = { reservationCreated: async (evt) => { notifications.push(evt); } };
@@ -64,6 +65,8 @@ before(async () => {
 });
 
 after(async () => {
+  tearingDown = true;
+  assert.deepEqual(poolErrors.map((e) => e.message), [], 'unexpected database pool errors during the tests');
   await new Promise((r) => server.close(r));
   await pool.end();
   await pg.stop();
@@ -71,15 +74,15 @@ after(async () => {
 });
 
 beforeEach(async () => {
-  await migrate(pool, { seed: true, log: () => {} }); // reset to the seeded demo scenario
+  await seed(pool); // back to the seeded demo scenario
   notifications.length = 0;
 });
 
-async function api(method, url, { token, body, headers = {} } = {}) {
+async function api(method, url, { as, body, headers = {} } = {}) {
   const res = await fetch(baseUrl + url, {
     method,
     headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(as !== undefined ? { 'X-Demo-User': String(as) } : {}),
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       ...headers,
     },
@@ -90,17 +93,28 @@ async function api(method, url, { token, body, headers = {} } = {}) {
 }
 
 const inHours = (h) => new Date(Date.now() + h * 3600_000).toISOString();
+/** Simulates the expiry Lambda (same UPDATE as lambda/expiry/handler.py). */
+const runExpiry = () => pool.query(
+  "UPDATE listings SET status = 'EXPIRED' WHERE status IN ('ACTIVE','FULLY_RESERVED') AND pickup_end <= now()");
 
-async function createListing(token = TOKENS.north, overrides = {}) {
-  const res = await api('POST', '/listings', {
-    token,
-    body: { title: 'Test soup', description: 'Lentil soup', quantity_offered: 5, location_id: 1, pickup_end: inHours(2), ...overrides },
-  });
-  assert.equal(res.status, 201, JSON.stringify(res.body));
-  return res.body.data;
+function listingInput(overrides = {}) {
+  return {
+    title: 'Veggie wraps', description: 'Lunch line extras', quantityOffered: 5, locationId: 1,
+    pickupStart: inHours(-0.1), pickupEnd: inHours(2), imageUrl: null, allowCancellation: true, ...overrides,
+  };
 }
 
-// ---------- health & basics ----------
+async function createListing(as = NORTH, overrides = {}) {
+  const res = await api('POST', '/listings', { as, body: listingInput(overrides) });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  return res.body;
+}
+
+const LISTING_KEYS = ['allowCancellation', 'createdAt', 'description', 'id', 'imageUrl', 'locationId', 'locationName',
+  'pickupEnd', 'pickupStart', 'providerId', 'providerName', 'quantityAvailable', 'quantityOffered', 'status', 'title', 'updatedAt'];
+const RESERVATION_KEYS = ['createdAt', 'id', 'listingId', 'quantity', 'recipientId', 'status', 'updatedAt'];
+
+// ---------- basics ----------
 
 test('GET /health reports ok with the database up', async () => {
   const res = await api('GET', '/health');
@@ -110,378 +124,326 @@ test('GET /health reports ok with the database up', async () => {
   assert.ok(res.headers.get('x-request-id'));
 });
 
-test('migrations use the shared V### files and the dbtool.py history table', async () => {
-  const { rows } = await pool.query('SELECT version, filename, checksum FROM schema_migrations ORDER BY version');
-  assert.deepEqual(rows.map((r) => r.version), ['001', '002', '003', '004']);
-  assert.ok(rows.every((r) => /^[0-9a-f]{64}$/.test(r.checksum)));
-  await migrate(pool, { log: () => {} }); // re-running is a no-op
-});
-
-test('unknown routes and bad JSON return the standard error shape', async () => {
+test('errors use the agreed shape and codes', async () => {
   const nf = await api('GET', '/nope');
   assert.equal(nf.status, 404);
   assert.equal(nf.body.error.code, 'NOT_FOUND');
-  const bad = await api('POST', '/listings', { token: TOKENS.north, body: '{not json' });
+  const bad = await api('POST', '/listings', { as: NORTH, body: '{not json' });
   assert.equal(bad.status, 400);
-  assert.equal(bad.body.error.code, 'INVALID_JSON');
+  assert.equal(bad.body.error.code, 'VALIDATION_ERROR');
+  const missing = await api('GET', '/listings/999');
+  assert.equal(missing.status, 404);
+  assert.equal(missing.body.error.message, 'That listing no longer exists.');
 });
 
-test('an invalid token is rejected; GET /me returns the role', async () => {
-  assert.equal((await api('GET', '/me', { token: 'nope' })).status, 401);
-  assert.equal((await api('GET', '/me')).status, 401);
-  const me = await api('GET', '/me', { token: TOKENS.alex });
-  assert.deepEqual(me.body.data, { id: 4, display_name: 'Alex (demo student)', role: 'RECIPIENT' });
+test('X-Demo-User identifies the account; unknown or missing ones are UNAUTHENTICATED', async () => {
+  assert.equal((await api('GET', '/me')).body.error.code, 'UNAUTHENTICATED');
+  assert.equal((await api('GET', '/me', { as: 999 })).status, 401);
+  assert.equal((await api('GET', '/me', { as: 'abc' })).status, 401);
+  const me = await api('GET', '/me', { as: NORTH });
+  assert.deepEqual(me.body, { id: 2, displayName: 'North Hall Kitchen', role: 'PROVIDER', locationId: 1 });
 });
 
-test('GET /locations lists active locations', async () => {
-  await pool.query('UPDATE locations SET is_active = false WHERE id = 3');
+test('CORS preflight allows the frontend headers', async () => {
+  const res = await fetch(`${baseUrl}/listings`, {
+    method: 'OPTIONS',
+    headers: { Origin: 'http://localhost:5173', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type,x-demo-user' },
+  });
+  assert.equal(res.status, 204);
+  assert.equal(res.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+  assert.match(res.headers.get('access-control-allow-headers'), /X-Demo-User/);
+});
+
+test('GET /locations returns active locations', async () => {
   const res = await api('GET', '/locations');
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.body.data.map((l) => l.name), ['North Hall Dining', 'Riverside Cafe']);
+  assert.deepEqual(res.body.map((l) => l.name).sort(), ['Engineering Commons Kiosk', 'North Hall Dining', 'Riverside Cafe']);
+  assert.deepEqual(Object.keys(res.body[0]).sort(), ['description', 'id', 'name']);
 });
 
 // ---------- browse ----------
 
-test('browse shows only active, unexpired listings with portions left', async () => {
+test('browse = v_active_listings, as a bare array of camelCase listings', async () => {
   const res = await api('GET', '/listings');
   assert.equal(res.status, 200);
-  assert.deepEqual(res.body.data.map((l) => l.id).sort(), [1, 2]);
-  const wraps = res.body.data.find((l) => l.id === 1);
-  assert.equal(wraps.title, 'Veggie wraps');
-  assert.equal(wraps.quantity_available, 17);
-  assert.equal(wraps.allow_cancellation, true);
-  assert.equal(wraps.location.name, 'North Hall Dining');
-  assert.equal(wraps.provider.name, 'North Hall Kitchen');
+  assert.ok(Array.isArray(res.body));
+  // Seed: 1 and 2 are ACTIVE with portions left; 7 is past its deadline (not yet expired by the Lambda).
+  assert.deepEqual(res.body.map((l) => l.id).sort(), [1, 2]);
+  const l1 = res.body.find((l) => l.id === 1);
+  assert.deepEqual(Object.keys(l1).sort(), LISTING_KEYS);
+  assert.equal(l1.providerName, 'North Hall Kitchen');
+  assert.equal(l1.locationName, 'North Hall Dining');
+  assert.equal(l1.quantityAvailable, 17);
+  assert.match(l1.pickupEnd, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
 });
 
-test('browse filters by location and by pickup window, and validates query params', async () => {
-  const res = await api('GET', '/listings?location_id=2');
-  assert.deepEqual(res.body.data.map((l) => l.id), [2]);
-  // Window open in 30 minutes: wraps yes, soup (starts in 1 hour) no.
-  const t = new Date(Date.now() + 30 * 60_000).toISOString();
-  const open = await api('GET', `/listings?pickup_after=${encodeURIComponent(t)}&pickup_before=${encodeURIComponent(t)}`);
-  assert.deepEqual(open.body.data.map((l) => l.id), [1]);
-  const bad = await api('GET', '/listings?location_id=abc');
+test('browse filters by locationId and availableAt (pickup window open at that time)', async () => {
+  assert.deepEqual((await api('GET', '/listings?locationId=2')).body.map((l) => l.id), [2]);
+  // Listing 2's window opens in 1 hour, so it is not available right now.
+  assert.deepEqual((await api('GET', `/listings?availableAt=${encodeURIComponent(inHours(0.1))}`)).body.map((l) => l.id), [1]);
+  assert.deepEqual((await api('GET', `/listings?availableAt=${encodeURIComponent(inHours(4))}`)).body.map((l) => l.id), [2]);
+  const bad = await api('GET', '/listings?locationId=abc');
   assert.equal(bad.status, 400);
-  assert.equal(bad.body.error.details[0].field, 'location_id');
+  assert.equal(bad.body.error.details[0].field, 'locationId');
 });
 
-test('a listing past its deadline shows as EXPIRED even before the Lambda runs', async () => {
+test('a past-deadline listing reads as EXPIRED before the Lambda runs', async () => {
   const detail = await api('GET', '/listings/7');
-  assert.equal(detail.body.data.status, 'EXPIRED');
-  const browse = await api('GET', '/listings');
-  assert.ok(!browse.body.data.some((l) => l.id === 7));
+  assert.equal(detail.body.status, 'EXPIRED');
 });
 
 // ---------- create / edit ----------
 
 test('A1: provider publishes a listing and it appears in browse', async () => {
-  const created = await createListing();
+  const created = await createListing(NORTH);
   assert.equal(created.status, 'ACTIVE');
-  assert.equal(created.quantity_available, 5);
-  assert.equal(created.allow_cancellation, true);
-  assert.equal(created.provider.name, 'North Hall Kitchen');
-  const browse = await api('GET', '/listings');
-  assert.ok(browse.body.data.some((l) => l.id === created.id));
-  const strict = await createListing(TOKENS.north, { allow_cancellation: false });
-  assert.equal(strict.allow_cancellation, false);
+  assert.equal(created.providerId, NORTH);
+  assert.equal(created.quantityAvailable, 5);
+  assert.equal(created.allowCancellation, true);
+  assert.ok((await api('GET', '/listings')).body.some((l) => l.id === created.id));
 });
 
-test('listing creation enforces roles and validates input', async () => {
-  const asRecipient = await api('POST', '/listings', { token: TOKENS.alex, body: {} });
-  assert.equal(asRecipient.status, 403);
-  const anon = await api('POST', '/listings', { body: {} });
-  assert.equal(anon.status, 401);
+test('listing creation enforces roles and validates input with readable messages', async () => {
+  assert.equal((await api('POST', '/listings', { as: ALEX, body: listingInput() })).status, 403);
+  assert.equal((await api('POST', '/listings', { body: listingInput() })).status, 401);
 
-  const invalid = await api('POST', '/listings', {
-    token: TOKENS.north,
-    body: { title: '', quantity_offered: 0, location_id: 1, pickup_end: 'tomorrow', extra: 1 },
-  });
-  assert.equal(invalid.status, 400);
-  assert.equal(invalid.body.error.code, 'VALIDATION_ERROR');
-
-  const past = await api('POST', '/listings', {
-    token: TOKENS.north,
-    body: { title: 'x', quantity_offered: 1, location_id: 1, pickup_end: inHours(-1) },
-  });
-  assert.equal(past.status, 400);
-  assert.equal(past.body.error.details[0].field, 'pickup_end');
-
-  const badLocation = await api('POST', '/listings', {
-    token: TOKENS.north,
-    body: { title: 'x', quantity_offered: 1, location_id: 999, pickup_end: inHours(1) },
-  });
-  assert.equal(badLocation.status, 400);
-
-  const traversal = await api('POST', '/listings', {
-    token: TOKENS.north,
-    body: { title: 'x', quantity_offered: 1, location_id: 1, pickup_end: inHours(1), image_key: 'a/../b.jpg' },
-  });
-  assert.equal(traversal.status, 400);
+  const cases = [
+    [{ title: '' }, 'Title is required.'],
+    [{ quantityOffered: 0 }, 'Quantity must be at least 1.'],
+    [{ pickupEnd: 'tomorrow' }, /^Pickup deadline must be an ISO date-time/],
+    [{ pickupEnd: inHours(-1), pickupStart: inHours(-2) }, 'The pickup deadline must be in the future.'],
+    [{ pickupStart: inHours(3) }, 'Pickup must end after it starts.'],
+    [{ locationId: 999 }, 'Unknown pickup location.'],
+    [{ imageUrl: 'http://example.org/a.jpg' }, 'Photo link must be a full https:// URL.'],
+    [{ imageUrl: 'https://example.org/a.jpg' }, "Photo links must point to the project's photo bucket."],
+    [{ surprise: 1 }, 'Unknown field: surprise.'],
+  ];
+  for (const [override, message] of cases) {
+    const res = await api('POST', '/listings', { as: NORTH, body: listingInput(override) });
+    assert.equal(res.status, 400, JSON.stringify(override));
+    assert.equal(res.body.error.code, 'VALIDATION_ERROR');
+    if (message instanceof RegExp) assert.match(res.body.error.message, message);
+    else assert.equal(res.body.error.message, message, JSON.stringify(override));
+  }
 });
 
-test('admin must name the provider when creating a listing', async () => {
-  const missing = await api('POST', '/listings', { token: TOKENS.admin, body: { title: 'x', quantity_offered: 1, location_id: 1, pickup_end: inHours(1) } });
-  assert.equal(missing.status, 400);
-  const ok = await createListing(TOKENS.admin, { provider_id: 3, location_id: 2 });
-  assert.equal(ok.provider.id, 3);
-  const notProvider = await api('POST', '/listings', { token: TOKENS.north, body: { title: 'x', quantity_offered: 1, location_id: 1, pickup_end: inHours(1), provider_id: 3 } });
-  assert.equal(notProvider.status, 403);
+test('photo links into the bucket are stored as S3 keys and returned as URLs', async () => {
+  const created = await createListing(NORTH, { imageUrl: `${IMAGE_BASE}listings/wraps%201.jpg` });
+  const { rows: [row] } = await pool.query('SELECT image_key FROM listings WHERE id = $1', [created.id]);
+  assert.equal(row.image_key, 'listings/wraps 1.jpg');
+  assert.equal(created.imageUrl, `${IMAGE_BASE}listings/wraps%201.jpg`);
 });
 
-test('only the owner (or admin) can edit a listing', async () => {
-  const other = await api('PATCH', '/listings/1', { token: TOKENS.riverside, body: { title: 'Hijack' } });
-  assert.equal(other.status, 403);
-  const own = await api('PATCH', '/listings/1', { token: TOKENS.north, body: { title: 'Veggie wraps (updated)', allow_cancellation: false } });
-  assert.equal(own.status, 200);
-  assert.equal(own.body.data.title, 'Veggie wraps (updated)');
-  assert.equal(own.body.data.allow_cancellation, false);
-  const admin = await api('PATCH', '/listings/1', { token: TOKENS.admin, body: { description: 'by admin' } });
-  assert.equal(admin.status, 200);
+test('admins create listings as themselves, or for a provider', async () => {
+  assert.equal((await createListing(ADMIN)).providerId, ADMIN);
+  assert.equal((await createListing(ADMIN, { providerId: RIVERSIDE })).providerName, 'Riverside Cafe Staff');
+  const notAdmin = await api('POST', '/listings', { as: NORTH, body: listingInput({ providerId: RIVERSIDE }) });
+  assert.equal(notAdmin.status, 403);
 });
 
-test('quantity cannot be edited below the amount already reserved', async () => {
+test('only the owner (or an admin) can edit; the full ListingInput is accepted', async () => {
+  assert.equal((await api('PATCH', '/listings/1', { as: RIVERSIDE, body: { title: 'x' } })).status, 403);
+  // The edit form sends every field back, including the API-built imageUrl.
+  const current = (await api('GET', '/listings/1')).body;
+  const full = {
+    title: 'Veggie wraps (updated)', description: current.description, quantityOffered: current.quantityOffered,
+    locationId: current.locationId, pickupStart: current.pickupStart, pickupEnd: current.pickupEnd,
+    imageUrl: current.imageUrl, allowCancellation: false,
+  };
+  const own = await api('PATCH', '/listings/1', { as: NORTH, body: full });
+  assert.equal(own.status, 200, JSON.stringify(own.body));
+  assert.equal(own.body.title, 'Veggie wraps (updated)');
+  assert.equal(own.body.allowCancellation, false);
+  assert.equal((await api('PATCH', '/listings/1', { as: ADMIN, body: { description: 'by admin' } })).status, 200);
+});
+
+test('quantity cannot drop below what is reserved; status follows availability', async () => {
   // Listing 1: 20 offered, 17 available, so 3 reserved.
-  const tooLow = await api('PATCH', '/listings/1', { token: TOKENS.north, body: { quantity_offered: 2 } });
+  const tooLow = await api('PATCH', '/listings/1', { as: NORTH, body: { quantityOffered: 2 } });
   assert.equal(tooLow.status, 409);
   assert.equal(tooLow.body.error.code, 'QUANTITY_BELOW_RESERVED');
-  const exact = await api('PATCH', '/listings/1', { token: TOKENS.north, body: { quantity_offered: 3 } });
-  assert.equal(exact.status, 200);
-  assert.equal(exact.body.data.quantity_available, 0);
-  assert.equal(exact.body.data.status, 'FULLY_RESERVED');
-  const raise = await api('PATCH', '/listings/1', { token: TOKENS.north, body: { quantity_offered: 10 } });
-  assert.equal(raise.body.data.quantity_available, 7);
-  assert.equal(raise.body.data.status, 'ACTIVE');
+  const exact = await api('PATCH', '/listings/1', { as: NORTH, body: { quantityOffered: 3 } });
+  assert.equal(exact.body.quantityAvailable, 0);
+  assert.equal(exact.body.status, 'FULLY_RESERVED');
+  const raise = await api('PATCH', '/listings/1', { as: NORTH, body: { quantityOffered: 10 } });
+  assert.equal(raise.body.quantityAvailable, 7);
+  assert.equal(raise.body.status, 'ACTIVE');
 });
 
-test('cancelling a listing cancels its open reservations; closed listings are locked', async () => {
-  const res = await api('PATCH', '/listings/3', { token: TOKENS.north, body: { status: 'CANCELLED' } });
+test('cancelling a listing cancels its open reservations; closed listings are final', async () => {
+  const res = await api('PATCH', '/listings/3', { as: NORTH, body: { status: 'CANCELLED' } });
   assert.equal(res.status, 200);
-  assert.equal(res.body.data.status, 'CANCELLED');
+  assert.equal(res.body.status, 'CANCELLED');
   const { rows } = await pool.query('SELECT DISTINCT status FROM reservations WHERE listing_id = 3');
   assert.deepEqual(rows.map((r) => r.status), ['CANCELLED']);
-  const again = await api('PATCH', '/listings/3', { token: TOKENS.north, body: { title: 'x' } });
-  assert.equal(again.status, 409);
-  assert.equal(again.body.error.code, 'LISTING_CLOSED');
-  const mixed = await api('PATCH', '/listings/1', { token: TOKENS.north, body: { status: 'COMPLETED', title: 'x' } });
-  assert.equal(mixed.status, 400);
+  for (const id of [3, 4, 5, 7]) {
+    const again = await api('PATCH', `/listings/${id}`, { as: ADMIN, body: { title: 'x' } });
+    assert.equal(again.status, 409, `listing ${id}`);
+    assert.equal(again.body.error.code, 'LISTING_NOT_ACTIVE');
+  }
 });
 
-test('an expired listing can be marked COMPLETED but not edited', async () => {
-  const edit = await api('PATCH', '/listings/5', { token: TOKENS.north, body: { title: 'x' } });
-  assert.equal(edit.status, 409);
-  assert.equal(edit.body.error.code, 'LISTING_EXPIRED');
-  const done = await api('PATCH', '/listings/5', { token: TOKENS.north, body: { status: 'COMPLETED' } });
-  assert.equal(done.status, 200);
-  assert.equal(done.body.data.status, 'COMPLETED');
+test('fields and a status change can be sent together', async () => {
+  const res = await api('PATCH', '/listings/1', { as: NORTH, body: { description: 'All handed out', status: 'COMPLETED' } });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.status, 'COMPLETED');
+  assert.equal(res.body.description, 'All handed out');
 });
 
 // ---------- reservations ----------
 
-test('A2: recipient reserves portions; availability updates immediately', async () => {
-  const res = await api('POST', '/listings/1/reservations', { token: TOKENS.sam, body: { quantity: 2 } });
+test('A2: reserving updates availability immediately (17 -> 15)', async () => {
+  const res = await api('POST', '/listings/1/reservations', { as: SAM, body: { quantity: 2 } });
   assert.equal(res.status, 201);
-  assert.equal(res.body.data.reservation.status, 'RESERVED');
-  assert.equal(res.body.data.reservation.recipient_id, 5);
-  assert.equal(res.body.data.listing.quantity_available, 15);
-  const detail = await api('GET', '/listings/1');
-  assert.equal(detail.body.data.quantity_available, 15);
-  assert.equal(detail.body.data.quantity_reserved, 5);
+  assert.deepEqual(Object.keys(res.body).sort(), ['listing', 'reservation']);
+  assert.deepEqual(Object.keys(res.body.reservation).sort(), [...RESERVATION_KEYS, 'recipientName'].sort());
+  assert.equal(res.body.reservation.status, 'RESERVED');
+  assert.equal(res.body.listing.quantityAvailable, 15);
+  assert.equal((await api('GET', '/listings/1')).body.quantityAvailable, 15);
   assert.equal(notifications.length, 1);
-  assert.equal(notifications[0].quantity, 2);
 });
 
 test('A3: over-reservation is rejected and availability is unchanged', async () => {
-  const res = await api('POST', '/listings/1/reservations', { token: TOKENS.sam, body: { quantity: 99 } });
+  const res = await api('POST', '/listings/1/reservations', { as: SAM, body: { quantity: 99 } });
   assert.equal(res.status, 409);
   assert.equal(res.body.error.code, 'INSUFFICIENT_QUANTITY');
-  assert.match(res.body.error.message, /Only 17/);
-  const detail = await api('GET', '/listings/1');
-  assert.equal(detail.body.data.quantity_available, 17);
+  assert.equal(res.body.error.message, 'Only 17 portions left.');
+  assert.deepEqual(res.body.error.details, { available: 17 });
+  assert.equal((await api('GET', '/listings/1')).body.quantityAvailable, 17);
 });
 
-test('reserving the last portions marks the listing FULLY_RESERVED', async () => {
-  const listing = await createListing();
-  const res = await api('POST', `/listings/${listing.id}/reservations`, { token: TOKENS.alex, body: { quantity: 5 } });
-  assert.equal(res.body.data.listing.status, 'FULLY_RESERVED');
-  const more = await api('POST', `/listings/${listing.id}/reservations`, { token: TOKENS.sam, body: { quantity: 1 } });
-  assert.equal(more.status, 409);
-  assert.equal(more.body.error.code, 'INSUFFICIENT_QUANTITY');
-});
-
-test('A3b: concurrent reservations never oversell (listing 2, 8 left, 10 requests)', async () => {
-  const recipients = [TOKENS.alex, TOKENS.sam, TOKENS.pantry];
+test('A3b: 10 parallel reservations for 8 portions -> exactly 8 succeed', async () => {
   const results = await Promise.all(Array.from({ length: 10 }, (_, i) =>
-    api('POST', '/listings/2/reservations', { token: recipients[i % 3], body: { quantity: 1 } })));
+    api('POST', '/listings/2/reservations', { as: (i % 3) + 4, body: { quantity: 1 } })));
   assert.equal(results.filter((r) => r.status === 201).length, 8);
   assert.equal(results.filter((r) => r.status === 409).length, 2);
-  const { rows: [row] } = await pool.query('SELECT quantity_available, status FROM listings WHERE id = 2');
-  assert.equal(row.quantity_available, 0);
-  assert.equal(row.status, 'FULLY_RESERVED');
+  const l2 = (await api('GET', '/listings/2')).body;
+  assert.equal(l2.quantityAvailable, 0);
+  assert.equal(l2.status, 'FULLY_RESERVED');
 });
 
-test('concurrent reservations never oversell (25 requests for 7 portions)', async () => {
-  const listing = await createListing(TOKENS.north, { quantity_offered: 7 });
-  const attempts = Array.from({ length: 25 }, (_, i) =>
-    api('POST', `/listings/${listing.id}/reservations`, { token: i % 2 ? TOKENS.alex : TOKENS.sam, body: { quantity: 1 } }));
-  const results = await Promise.all(attempts);
+test('heavier race: 30 parallel requests never oversell', async () => {
+  const created = await createListing(NORTH, { quantityOffered: 7 });
+  const results = await Promise.all(Array.from({ length: 30 }, (_, i) =>
+    api('POST', `/listings/${created.id}/reservations`, { as: (i % 3) + 4, body: { quantity: 1 } })));
   assert.equal(results.filter((r) => r.status === 201).length, 7);
-  assert.equal(results.filter((r) => r.status === 409).length, 18);
   const { rows: [row] } = await pool.query(
-    'SELECT l.quantity_available, l.status, (SELECT sum(quantity) FROM reservations WHERE listing_id = l.id) AS total FROM listings l WHERE id = $1',
-    [listing.id]);
+    'SELECT quantity_available, (SELECT sum(quantity) FROM reservations WHERE listing_id = $1) AS total FROM listings WHERE id = $1',
+    [created.id]);
   assert.equal(row.quantity_available, 0);
-  assert.equal(row.status, 'FULLY_RESERVED');
-  assert.equal(Number(row.total), 7);
+  assert.equal(row.total, 7);
 });
 
-test('cannot reserve expired or cancelled listings, or as a provider', async () => {
-  const expired = await api('POST', '/listings/5/reservations', { token: TOKENS.alex, body: { quantity: 1 } });
-  assert.equal(expired.status, 409);
-  assert.equal(expired.body.error.code, 'LISTING_NOT_AVAILABLE');
-  const cancelled = await api('POST', '/listings/6/reservations', { token: TOKENS.alex, body: { quantity: 1 } });
-  assert.equal(cancelled.status, 409);
-  assert.equal(cancelled.body.error.code, 'LISTING_NOT_AVAILABLE');
-
-  // Listing 7: deadline passed but the Lambda has not run yet.
-  const lagging = await api('POST', '/listings/7/reservations', { token: TOKENS.alex, body: { quantity: 1 } });
-  assert.equal(lagging.status, 409);
-  assert.equal(lagging.body.error.code, 'LISTING_NOT_AVAILABLE');
-
-  const provider = await api('POST', '/listings/1/reservations', { token: TOKENS.north, body: { quantity: 1 } });
-  assert.equal(provider.status, 403);
-  const missing = await api('POST', '/listings/999/reservations', { token: TOKENS.alex, body: { quantity: 1 } });
-  assert.equal(missing.status, 404);
-  const zero = await api('POST', '/listings/1/reservations', { token: TOKENS.alex, body: { quantity: 0 } });
-  assert.equal(zero.status, 400);
+test('reservations: not on closed or past-deadline listings, recipients only', async () => {
+  for (const id of [4, 5, 6, 7]) {
+    const res = await api('POST', `/listings/${id}/reservations`, { as: ALEX, body: { quantity: 1 } });
+    assert.equal(res.status, 409, `listing ${id}`);
+    assert.equal(res.body.error.code, 'LISTING_NOT_ACTIVE');
+  }
+  const full = await api('POST', '/listings/3/reservations', { as: ALEX, body: { quantity: 1 } });
+  assert.equal(full.body.error.code, 'INSUFFICIENT_QUANTITY');
+  assert.equal((await api('POST', '/listings/1/reservations', { as: NORTH, body: { quantity: 1 } })).status, 403);
+  assert.equal((await api('POST', '/listings/1/reservations', { as: ADMIN, body: { quantity: 1 } })).status, 403);
+  assert.equal((await api('POST', '/listings/999/reservations', { as: ALEX, body: { quantity: 1 } })).status, 404);
+  const zero = await api('POST', '/listings/1/reservations', { as: ALEX, body: { quantity: 0 } });
+  assert.equal(zero.body.error.message, 'Reserve at least 1 portion.');
 });
 
-test('A4: cancelling a reservation restores availability', async () => {
-  const made = await api('POST', '/listings/1/reservations', { token: TOKENS.sam, body: { quantity: 2 } });
-  const id = made.body.data.reservation.id;
-  const res = await api('DELETE', `/reservations/${id}`, { token: TOKENS.sam });
+test('A4: cancelling restores availability', async () => {
+  const made = await api('POST', '/listings/1/reservations', { as: SAM, body: { quantity: 2 } });
+  const res = await api('DELETE', `/reservations/${made.body.reservation.id}`, { as: SAM });
   assert.equal(res.status, 200);
-  assert.equal(res.body.data.reservation.status, 'CANCELLED');
-  assert.equal(res.body.data.quantity_restored, 2);
-  const detail = await api('GET', '/listings/1');
-  assert.equal(detail.body.data.quantity_available, 17);
-
-  const twice = await api('DELETE', `/reservations/${id}`, { token: TOKENS.sam });
+  assert.equal(res.body.reservation.status, 'CANCELLED');
+  assert.equal(res.body.listing.quantityAvailable, 17);
+  const twice = await api('DELETE', `/reservations/${made.body.reservation.id}`, { as: SAM });
   assert.equal(twice.status, 409);
-  assert.equal(twice.body.error.code, 'RESERVATION_NOT_CANCELLABLE');
+  assert.equal(twice.body.error.code, 'CANCELLATION_NOT_ALLOWED');
 });
 
-test('cancelling on a FULLY_RESERVED listing makes it ACTIVE again', async () => {
-  const listing = await createListing(TOKENS.north, { quantity_offered: 2 });
-  const made = await api('POST', `/listings/${listing.id}/reservations`, { token: TOKENS.pantry, body: { quantity: 2 } });
-  assert.equal(made.body.data.listing.status, 'FULLY_RESERVED');
-  await api('DELETE', `/reservations/${made.body.data.reservation.id}`, { token: TOKENS.pantry });
-  const detail = await api('GET', `/listings/${listing.id}`);
-  assert.equal(detail.body.data.status, 'ACTIVE');
-  assert.equal(detail.body.data.quantity_available, 2);
-});
-
-test('A4b: cancelling is refused when the listing does not allow it', async () => {
-  // Reservation 4 is Alex's, on listing 3 (allow_cancellation = false).
-  const res = await api('DELETE', '/reservations/4', { token: TOKENS.alex });
+test('A4b: cancel blocked where the listing disallows it (reservation 4)', async () => {
+  const res = await api('DELETE', '/reservations/4', { as: ALEX });
   assert.equal(res.status, 409);
   assert.equal(res.body.error.code, 'CANCELLATION_NOT_ALLOWED');
-  const { rows: [r] } = await pool.query('SELECT status FROM reservations WHERE id = 4');
-  assert.equal(r.status, 'RESERVED');
+  assert.equal(res.body.error.message, 'This cafeteria does not allow cancellations for this listing.');
 });
 
-test('recipients can only cancel their own reservations, and only before the deadline', async () => {
-  const notMine = await api('DELETE', '/reservations/1', { token: TOKENS.sam });
-  assert.equal(notMine.status, 403);
+test('cancel: own reservations only, before the deadline; FULLY_RESERVED goes back to ACTIVE', async () => {
+  assert.equal((await api('DELETE', '/reservations/1', { as: SAM })).status, 404);
+  // Let listing 3 allow cancellation, then cancel Pantry's 4 portions.
+  await pool.query('UPDATE listings SET allow_cancellation = TRUE WHERE id = 3');
+  const res = await api('DELETE', '/reservations/5', { as: PANTRY });
+  assert.equal(res.body.listing.status, 'ACTIVE');
+  assert.equal(res.body.listing.quantityAvailable, 4);
+
   await pool.query("UPDATE listings SET pickup_start = now() - interval '2 hours', pickup_end = now() - interval '1 second' WHERE id = 1");
-  const late = await api('DELETE', '/reservations/1', { token: TOKENS.alex });
-  assert.equal(late.status, 409);
-  assert.equal(late.body.error.code, 'PICKUP_DEADLINE_PASSED');
+  const late = await api('DELETE', '/reservations/1', { as: ALEX });
+  assert.equal(late.body.error.code, 'CANCELLATION_NOT_ALLOWED');
+  assert.equal(late.body.error.message, 'The pickup deadline has passed.');
 });
 
-test('GET /me/reservations lists the recipient\'s reservations with can_cancel', async () => {
-  const res = await api('GET', '/me/reservations', { token: TOKENS.alex });
+test('GET /me/reservations: newest first, each with its listing', async () => {
+  const res = await api('GET', '/me/reservations', { as: ALEX });
   assert.equal(res.status, 200);
-  assert.deepEqual(res.body.data.map((r) => r.id).sort(), [1, 4, 7]);
-  const r1 = res.body.data.find((r) => r.id === 1);
-  assert.equal(r1.can_cancel, true);
-  assert.equal(r1.listing_id, 1);
-  assert.equal(r1.recipient_id, 4);
-  assert.equal(r1.listing.title, 'Veggie wraps');
-  assert.equal(r1.status, 'RESERVED');
-  assert.equal(res.body.data.find((r) => r.id === 4).can_cancel, false, 'listing 3 disallows cancelling');
-  assert.equal(res.body.data.find((r) => r.id === 7).can_cancel, false, 'already collected');
+  assert.deepEqual(res.body.map((r) => r.id), [1, 4, 7]);
+  assert.deepEqual(Object.keys(res.body[0]).sort(), [...RESERVATION_KEYS, 'listing', 'recipientName'].sort());
+  assert.equal(res.body[0].listing.title, 'Veggie wraps');
+  assert.equal(res.body[0].recipientName, 'Alex (demo student)');
 });
 
 // ---------- provider dashboard & handoff ----------
 
-test('provider sees own listings with reservations and records handoffs', async () => {
-  const res = await api('GET', '/provider/listings', { token: TOKENS.riverside });
-  assert.equal(res.status, 200);
-  assert.deepEqual(res.body.data.map((l) => l.id).sort(), [2, 4, 7]);
-  assert.ok(res.body.data.every((l) => l.provider.id === 3));
-  const soup = res.body.data.find((l) => l.id === 2);
-  assert.equal(soup.reservations.length, 1);
-  assert.equal(soup.reservations[0].recipient_name, 'Campus Pantry (demo)');
-
-  const collected = await api('PATCH', '/reservations/3', { token: TOKENS.riverside, body: { status: 'COLLECTED' } });
-  assert.equal(collected.status, 200);
-  assert.equal(collected.body.data.status, 'COLLECTED');
-  const again = await api('PATCH', '/reservations/3', { token: TOKENS.riverside, body: { status: 'NO_SHOW' } });
-  assert.equal(again.status, 409);
-  assert.equal(again.body.error.code, 'RESERVATION_NOT_OPEN');
-  const wrongProvider = await api('PATCH', '/reservations/1', { token: TOKENS.riverside, body: { status: 'COLLECTED' } });
-  assert.equal(wrongProvider.status, 403);
-  const peek = await api('GET', '/provider/listings?provider_id=2', { token: TOKENS.riverside });
-  assert.equal(peek.status, 403);
+test('provider dashboard: own listings with reservations and recipient names', async () => {
+  const res = await api('GET', '/provider/listings', { as: RIVERSIDE });
+  assert.deepEqual(res.body.map((l) => l.id).sort(), [2, 4, 7]);
+  const pasta = res.body.find((l) => l.id === 4);
+  assert.deepEqual(pasta.reservations.map((r) => r.recipientName),
+    ['Sam (demo student)', 'Alex (demo student)', 'Campus Pantry (demo)']);
+  assert.equal((await api('GET', '/provider/listings', { as: ALEX })).status, 403);
+  assert.equal((await api('GET', '/provider/listings?providerId=2', { as: RIVERSIDE })).status, 403);
+  assert.equal((await api('GET', '/provider/listings', { as: ADMIN })).body.length, 7);
+  assert.equal((await api('GET', '/provider/listings?providerId=2', { as: ADMIN })).body.length, 4);
 });
 
-test('admin can view any provider\'s listings', async () => {
-  const all = await api('GET', '/provider/listings', { token: TOKENS.admin });
-  assert.equal(all.body.data.length, 7);
-  const one = await api('GET', '/provider/listings?provider_id=2&status=EXPIRED', { token: TOKENS.admin });
-  assert.deepEqual(one.body.data.map((l) => l.id), [5]);
+test('handoff: COLLECTED / NO_SHOW by the listing\'s provider, once', async () => {
+  const ok = await api('PATCH', '/reservations/3', { as: RIVERSIDE, body: { status: 'COLLECTED' } });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.status, 'COLLECTED');
+  const again = await api('PATCH', '/reservations/3', { as: RIVERSIDE, body: { status: 'NO_SHOW' } });
+  assert.equal(again.status, 409);
+  assert.equal(again.body.error.code, 'RESERVATION_NOT_OPEN');
+  assert.equal((await api('PATCH', '/reservations/1', { as: RIVERSIDE, body: { status: 'COLLECTED' } })).status, 403);
+  assert.equal((await api('PATCH', '/reservations/1', { as: ALEX, body: { status: 'COLLECTED' } })).status, 403);
+  assert.equal((await api('PATCH', '/reservations/1', { as: NORTH, body: { status: 'GONE' } })).status, 400);
 });
 
 // ---------- impact ----------
 
-test('A7b: impact totals are admin-only', async () => {
-  assert.equal((await api('GET', '/admin/impact', { token: TOKENS.alex })).status, 403);
-  assert.equal((await api('GET', '/admin/impact')).status, 401);
+test('impact totals match the seed, before and after the expiry run (A7)', async () => {
+  const before = (await api('GET', '/admin/impact', { as: ADMIN })).body;
+  assert.deepEqual(
+    [before.portionsListed, before.portionsReserved, before.portionsCollected, before.portionsNoShow, before.portionsExpired, before.portionsAvailableNow],
+    [72, 27, 12, 2, 11, 25]);
+  assert.deepEqual(before.listingsByStatus, { ACTIVE: 3, FULLY_RESERVED: 1, EXPIRED: 1, CANCELLED: 1, COMPLETED: 1 });
+  await runExpiry();
+  const after = (await api('GET', '/admin/impact', { as: ADMIN })).body;
+  assert.equal(after.portionsExpired, 20);
+  assert.equal(after.portionsAvailableNow, 25);
+  assert.match(after.label, /Demo/);
 });
 
-test('A7: impact totals match the demo checklist, before and after the expiry run', async () => {
-  const before = (await api('GET', '/admin/impact', { token: TOKENS.admin })).body.data;
-  assert.match(before.label, /Demo/);
-  assert.equal(before.portions_listed, 72);
-  assert.equal(before.portions_reserved, 27);
-  assert.equal(before.portions_collected, 12);
-  assert.equal(before.portions_no_show, 2);
-  assert.equal(before.portions_expired, 11);
-  assert.equal(before.portions_available_now, 25);
-  assert.equal(before.listings, 7);
-  assert.deepEqual(before.listings_by_status, { ACTIVE: 3, FULLY_RESERVED: 1, EXPIRED: 1, CANCELLED: 1, COMPLETED: 1 });
-
-  // What the expiry Lambda does (lambda/expiry/handler.py): listing 7 expires.
-  await pool.query(`UPDATE listings SET status = 'EXPIRED'
-                     WHERE status IN ('ACTIVE', 'FULLY_RESERVED') AND pickup_end <= now()`);
-  const after = (await api('GET', '/admin/impact', { token: TOKENS.admin })).body.data;
-  assert.equal(after.portions_expired, 20);
-  assert.equal(after.portions_listed, 72);
-  assert.equal(after.portions_available_now, 25);
-  assert.deepEqual(after.listings_by_status, { ACTIVE: 2, FULLY_RESERVED: 1, EXPIRED: 2, CANCELLED: 1, COMPLETED: 1 });
+test('A7b: impact is admin-only', async () => {
+  assert.equal((await api('GET', '/admin/impact', { as: ALEX })).status, 403);
+  assert.equal((await api('GET', '/admin/impact')).status, 401);
 });
 
 // ---------- logging hygiene ----------
 
-test('request logs never contain tokens or request bodies', async () => {
+test('request logs carry path, status and user ID, never bodies or headers', async () => {
   logs.length = 0;
-  await api('POST', '/listings/1/reservations', { token: TOKENS.alex, body: { quantity: 1 } });
-  await api('GET', '/me', { token: 'secret-wrong-token' });
+  await api('POST', '/listings/1/reservations', { as: ALEX, body: { quantity: 1 } });
+  await api('GET', '/me', { as: 999 });
+  assert.ok(logs.some((l) => l.msg === 'request' && l.path === '/listings/1/reservations' && l.userId === ALEX && l.status === 201));
+  assert.ok(logs.some((l) => l.msg === 'request' && l.path === '/me' && l.status === 401 && l.userId === null));
   const text = JSON.stringify(logs);
-  assert.ok(logs.some((l) => l.msg === 'request' && l.path === '/listings/1/reservations' && l.userId === 4));
-  assert.ok(logs.some((l) => l.msg === 'request' && l.path === '/me' && l.status === 401));
-  assert.ok(!text.includes(TOKENS.alex));
-  assert.ok(!text.includes('secret-wrong-token'));
   assert.ok(!text.includes('quantity'));
+  assert.ok(!/x-demo-user/i.test(text));
 });

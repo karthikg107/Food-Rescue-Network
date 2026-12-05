@@ -2,9 +2,10 @@
 
 const { Pool, types } = require('pg');
 
-// Return BIGINT/COUNT/SUM as JS numbers. Demo-scale values stay far below 2^53.
+// Return BIGINT and COUNT/SUM results as JS numbers (the contract sends IDs as
+// JSON numbers). Demo-scale values stay far below 2^53.
 types.setTypeParser(20, (v) => Number(v));   // int8
-types.setTypeParser(1700, (v) => Number(v)); // numeric (SUM of integers)
+types.setTypeParser(1700, (v) => Number(v)); // numeric
 
 function createPool(dbConfig) {
   // Store and compare everything in UTC (set at connection startup).

@@ -35,14 +35,9 @@ secrets in them.
 ## Demo accounts
 
 Login isn't decided yet (PRD section 5), so the header has a **Signed in as**
-switcher with the six seeded accounts. The chosen account's public demo token
-is sent to the API as `Authorization: Bearer <token>`. The list and tokens are in
-`src/auth/demoUsers.ts` and must match `db/seeds/demo_seed.sql`.
-
-The API sends snake_case JSON inside `{ "data": … }`; `src/api/httpApi.ts` maps it
-to the camelCase types in `src/api/types.ts`. `src/api/httpApi.contract.test.ts`
-checks that against a running API: `FRN_API_URL=http://localhost:3000 npx vitest run src/api/httpApi.contract.test.ts`
-(or run `scripts/e2e-local.sh` from the repo root).
+switcher with the six seeded accounts. The chosen account's ID is sent to the
+API in the `X-Demo-User` header. The list is in `src/auth/demoUsers.ts` and
+must match `db/seeds/demo_seed.sql`.
 
 | ID | Account | Role | Can do |
 |---|---|---|---|
@@ -75,8 +70,7 @@ The infrastructure owner needs to set up the bucket so that:
 - static website hosting uses `index.html` as **both** the index and error
   document, so refreshing a page such as `/listings/abc` still works;
 - the bucket holds only the built site files;
-- the backend's `CORS_ORIGINS` includes this site's origin (it already allows the
-  `Authorization` header).
+- the backend allows this site's origin and the `X-Demo-User` header in CORS.
 
 ## Demo walkthrough (PRD section 17, steps 1–3)
 

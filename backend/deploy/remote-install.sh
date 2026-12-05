@@ -5,7 +5,7 @@
 # previous release.
 #
 #   remote-install.sh <artifact.tgz> <version>
-#   RUN_MIGRATIONS=1 remote-install.sh ...   # also apply db/migrations first
+#   RUN_MIGRATIONS=1 remote-install.sh ...   # also run `db/dbtool.py migrate` first
 set -euo pipefail
 
 ARTIFACT="$1"
@@ -18,7 +18,7 @@ KEEP_RELEASES=5
 
 log() { echo "[remote-install] $*"; }
 [[ -f /etc/food-rescue-api/env ]] || { echo "instance not bootstrapped; run bootstrap-ec2.sh first" >&2; exit 1; }
-PORT="$(grep -E '^PORT=' /etc/food-rescue-api/env | cut -d= -f2)"; PORT="${PORT:-80}"
+PORT="$(grep -E '^PORT=' /etc/food-rescue-api/env | cut -d= -f2)"; PORT="${PORT:-8080}"
 
 REL="$APP_DIR/releases/$VERSION"
 log "installing $VERSION into $REL"
@@ -33,8 +33,14 @@ log "installing production dependencies"
     npm ci --omit=dev --no-audit --no-fund --loglevel=error )
 
 if [[ "${RUN_MIGRATIONS:-0}" == "1" ]]; then
-  log "applying database migrations"
-  ( cd "$REL/backend" && sudo -u "$APP_USER" bash -c 'set -a; . /etc/food-rescue-api/env; set +a; node scripts/migrate.js' )
+  log "applying database migrations (db/dbtool.py migrate)"
+  ( cd "$REL" && sudo -u "$APP_USER" bash -c '
+      set -euo pipefail
+      set -a; . /etc/food-rescue-api/env; set +a
+      DB_PASSWORD="$(aws ssm get-parameter --name "$DB_PASSWORD_SSM_PARAM" --with-decryption \
+                     --query Parameter.Value --output text)"
+      export DB_PASSWORD
+      python3 db/dbtool.py migrate' )
 fi
 
 # Keep the unit file in step with the repository.

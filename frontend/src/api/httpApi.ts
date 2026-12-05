@@ -1,4 +1,4 @@
-import { DEMO_TOKENS, getActingUser } from '../auth/demoUsers';
+import { getActingUser } from '../auth/demoUsers';
 import {
   ApiError,
   type Api,
@@ -16,129 +16,13 @@ import {
   type ReservationWithListing,
 } from './types';
 
-// The backend (backend/docs/API.md) speaks snake_case and wraps every body in
-// { "data": ... }. The UI works with the camelCase shapes in ./types. This file
-// is the only place that knows both, so pages never see the wire format.
-
-// ---------- wire shapes (backend/src/serialize.js) ----------
-
-interface WireListing {
-  id: Id;
-  title: string;
-  description: string | null;
-  status: Listing['status'];
-  quantity_offered: number;
-  quantity_available: number;
-  pickup_start: string;
-  pickup_end: string;
-  allow_cancellation: boolean;
-  location: { id: Id; name: string; description: string | null };
-  provider: { id: Id; name: string };
-  image_url: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-interface WireReservation {
-  id: Id;
-  listing_id: Id;
-  recipient_id: Id;
-  recipient_name?: string;
-  quantity: number;
-  status: Reservation['status'];
-  created_at: string;
-  updated_at: string;
-}
-
-interface WireImpact {
-  portions_listed: number;
-  portions_reserved: number;
-  portions_collected: number;
-  portions_no_show: number;
-  portions_expired: number;
-  portions_available_now: number;
-}
-
-interface WireErrorDetail {
-  field: string | null;
-  message: string;
-}
-
-// ---------- mapping ----------
-
-export function toListing(w: WireListing): Listing {
-  return {
-    id: w.id,
-    providerId: w.provider.id,
-    providerName: w.provider.name,
-    locationId: w.location.id,
-    locationName: w.location.name,
-    title: w.title,
-    description: w.description ?? '',
-    quantityOffered: w.quantity_offered,
-    quantityAvailable: w.quantity_available,
-    pickupStart: w.pickup_start,
-    pickupEnd: w.pickup_end,
-    imageUrl: w.image_url,
-    allowCancellation: w.allow_cancellation,
-    status: w.status,
-    createdAt: w.created_at,
-    updatedAt: w.updated_at,
-  };
-}
-
-export function toReservation(w: WireReservation): Reservation {
-  return {
-    id: w.id,
-    listingId: w.listing_id,
-    recipientId: w.recipient_id,
-    ...(w.recipient_name !== undefined ? { recipientName: w.recipient_name } : {}),
-    quantity: w.quantity,
-    status: w.status,
-    createdAt: w.created_at,
-    updatedAt: w.updated_at,
-  };
-}
-
-/**
- * Body for POST /listings and PATCH /listings/{id}. Only the fields present in
- * the input are sent, so a PATCH stays partial (the API rejects a status change
- * mixed with other fields).
- *
- * imageUrl is not sent: the API stores S3 object keys (image_key), never full
- * URLs, and photo upload is not built yet (see docs/integration-notes.md).
- */
-export function toWireListingBody(input: Partial<ListingInput> & { status?: ListingUpdate['status'] }) {
-  const body: Record<string, unknown> = {};
-  if (input.title !== undefined) body.title = input.title;
-  if (input.description !== undefined) body.description = input.description;
-  if (input.quantityOffered !== undefined) body.quantity_offered = input.quantityOffered;
-  if (input.locationId !== undefined) body.location_id = input.locationId;
-  if (input.pickupStart !== undefined) body.pickup_start = input.pickupStart;
-  if (input.pickupEnd !== undefined) body.pickup_end = input.pickupEnd;
-  if (input.allowCancellation !== undefined) body.allow_cancellation = input.allowCancellation;
-  if (input.status !== undefined) body.status = input.status;
-  return body;
-}
-
-/** One readable sentence for the user, including which fields were wrong. */
-function errorMessage(err: { message?: string; details?: WireErrorDetail[] } | undefined, status: number): string {
-  const base = err?.message ?? `Request failed (${status}).`;
-  const details = Array.isArray(err?.details) ? err.details : [];
-  if (details.length === 0) return base;
-  const parts = details.map((d) => (d.field ? `${d.field}: ${d.message}` : d.message));
-  return `${base} ${parts.join('; ')}`;
-}
-
 /** Path segment for an ID taken from the URL or data. */
 const seg = (id: Id) => encodeURIComponent(String(id));
 
 export function createHttpApi(baseUrl: string): Api {
   const root = baseUrl.replace(/\/+$/, '');
 
-  /** Sends a request and returns the body's `data` (or undefined for 204). */
   async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const token = DEMO_TOKENS[getActingUser().id];
     let res: Response;
     try {
       res = await fetch(`${root}${path}`, {
@@ -146,8 +30,8 @@ export function createHttpApi(baseUrl: string): Api {
         headers: {
           Accept: 'application/json',
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-          // Demo sign-in (PRD section 5): one public token per seeded account.
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          // Demo identity until authentication is decided (PRD section 5).
+          'X-Demo-User': String(getActingUser().id),
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
@@ -160,71 +44,48 @@ export function createHttpApi(baseUrl: string): Api {
     const payload = await res.json().catch(() => null);
     if (!res.ok) {
       const err = payload?.error;
-      throw new ApiError(res.status, err?.code ?? 'HTTP_ERROR', errorMessage(err, res.status));
+      throw new ApiError(
+        res.status,
+        err?.code ?? 'HTTP_ERROR',
+        err?.message ?? `Request failed (${res.status}).`,
+      );
     }
-    return payload?.data as T;
+    return payload as T;
   }
 
   return {
-    listLocations: async () => {
-      const rows = await request<{ id: Id; name: string; description: string | null }[]>('GET', '/locations');
-      return rows.map((l): Location => ({ id: l.id, name: l.name, description: l.description ?? '' }));
-    },
+    listLocations: () => request<Location[]>('GET', '/locations'),
 
-    listListings: async (filters: ListingFilters = {}) => {
+    listListings: (filters: ListingFilters = {}) => {
       const q = new URLSearchParams();
-      if (filters.locationId !== undefined) q.set('location_id', String(filters.locationId));
-      if (filters.availableAt) {
-        // "Window open at t": starts at or before t and ends at or after t.
-        q.set('pickup_before', filters.availableAt);
-        q.set('pickup_after', filters.availableAt);
-      }
-      q.set('limit', '100');
-      const rows = await request<WireListing[]>('GET', `/listings?${q.toString()}`);
-      return rows.map(toListing);
+      if (filters.locationId !== undefined) q.set('locationId', String(filters.locationId));
+      if (filters.availableAt) q.set('availableAt', filters.availableAt);
+      const qs = q.toString();
+      return request<Listing[]>('GET', `/listings${qs ? `?${qs}` : ''}`);
     },
 
-    getListing: async (id) => toListing(await request<WireListing>('GET', `/listings/${seg(id)}`)),
+    getListing: (id) => request<Listing>('GET', `/listings/${seg(id)}`),
 
-    createListing: async (input: ListingInput) =>
-      toListing(await request<WireListing>('POST', '/listings', toWireListingBody(input))),
+    createListing: (input: ListingInput) => request<Listing>('POST', '/listings', input),
 
-    updateListing: async (id: Id, update: ListingUpdate) =>
-      toListing(await request<WireListing>('PATCH', `/listings/${seg(id)}`, toWireListingBody(update))),
+    updateListing: (id: Id, update: ListingUpdate) =>
+      request<Listing>('PATCH', `/listings/${seg(id)}`, update),
 
-    createReservation: async (listingId, quantity): Promise<ReservationResult> => {
-      const d = await request<{ reservation: WireReservation; listing: WireListing }>(
-        'POST', `/listings/${seg(listingId)}/reservations`, { quantity });
-      return { reservation: toReservation(d.reservation), listing: toListing(d.listing) };
-    },
+    createReservation: (listingId, quantity) =>
+      request<ReservationResult>('POST', `/listings/${seg(listingId)}/reservations`, { quantity }),
 
     cancelReservation: async (id) => {
+      // The API may answer 200 with a body or 204 without one; either is success.
       await request<unknown>('DELETE', `/reservations/${seg(id)}`);
     },
 
-    recordHandoff: async (id: Id, status: HandoffStatus) =>
-      toReservation(await request<WireReservation>('PATCH', `/reservations/${seg(id)}`, { status })),
+    recordHandoff: (id: Id, status: HandoffStatus) =>
+      request<Reservation>('PATCH', `/reservations/${seg(id)}`, { status }),
 
-    myReservations: async () => {
-      const rows = await request<(WireReservation & { listing: WireListing })[]>('GET', '/me/reservations');
-      return rows.map((r): ReservationWithListing => ({ ...toReservation(r), listing: toListing(r.listing) }));
-    },
+    myReservations: () => request<ReservationWithListing[]>('GET', '/me/reservations'),
 
-    providerListings: async () => {
-      const rows = await request<(WireListing & { reservations: WireReservation[] })[]>('GET', '/provider/listings');
-      return rows.map((l): ProviderListing => ({ ...toListing(l), reservations: l.reservations.map(toReservation) }));
-    },
+    providerListings: () => request<ProviderListing[]>('GET', '/provider/listings'),
 
-    impact: async (): Promise<ImpactTotals> => {
-      const t = await request<WireImpact>('GET', '/admin/impact');
-      return {
-        portionsListed: t.portions_listed,
-        portionsReserved: t.portions_reserved,
-        portionsCollected: t.portions_collected,
-        portionsNoShow: t.portions_no_show,
-        portionsExpired: t.portions_expired,
-        portionsAvailableNow: t.portions_available_now,
-      };
-    },
+    impact: () => request<ImpactTotals>('GET', '/admin/impact'),
   };
 }

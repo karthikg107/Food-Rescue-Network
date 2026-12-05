@@ -1,8 +1,7 @@
 # Acceptance checklist and demo walkthrough
 
 Owner: Krishna. Run the whole list as a team before the presentation (PRD §15, shared responsibilities).
-API examples assume `API=http://<ec2-host>:<port>` and the demo bearer tokens below (see integration-notes §3),
-e.g. `curl -H 'Authorization: Bearer demo-sam' "$API/me"`.
+API examples assume `API=http://<ec2-host>:<port>` and the demo auth header `X-Demo-User` (see integration-notes §3).
 
 **Before running it on AWS, run it locally:** `scripts/e2e-local.sh` (needs only Docker) automates
 §0 and A1–A7 against Postgres 16, the real API, the frontend's HTTP client and the expiry Lambda handler.
@@ -10,14 +9,14 @@ A8–A10 need AWS and are manual.
 
 ## Demo accounts (all fictional)
 
-| id | user | role | API token |
-|---|---|---|---|
-| 1 | admin@example.org | ADMIN | `demo-admin` |
-| 2 | north.kitchen@example.org | PROVIDER, North Hall Dining | `demo-north-kitchen` |
-| 3 | riverside.staff@example.org | PROVIDER, Riverside Cafe | `demo-riverside-staff` |
-| 4 | alex@example.org | RECIPIENT | `demo-alex` |
-| 5 | sam@example.org | RECIPIENT | `demo-sam` |
-| 6 | pantry@example.org | RECIPIENT (community partner) | `demo-pantry` |
+| id | user | role |
+|---|---|---|
+| 1 | admin@example.org | ADMIN |
+| 2 | north.kitchen@example.org | PROVIDER, North Hall Dining |
+| 3 | riverside.staff@example.org | PROVIDER, Riverside Cafe |
+| 4 | alex@example.org | RECIPIENT |
+| 5 | sam@example.org | RECIPIENT |
+| 6 | pantry@example.org | RECIPIENT (community partner) |
 
 ## 0. Reset to a known state
 
@@ -46,7 +45,7 @@ Expected right after seeding:
 | # | Check | How | Expected | ✓ |
 |---|---|---|---|---|
 | A1 | Provider publishes, listing appears in browse | `POST /listings` as user 2, then `GET /listings` | 201; new listing in list | ☐ |
-| A2 | Reserve updates availability immediately | `POST /listings/1/reservations {"quantity":2}` as user 5 | 201; `data.listing.quantity_available` 17 → 15 | ☐ |
+| A2 | Reserve updates availability immediately | `POST /listings/1/reservations {"quantity":2}` as user 5 | 201; `listing.quantityAvailable` 17 → 15 | ☐ |
 | A3 | Over-reservation rejected | same, `{"quantity":99}` | 409 `INSUFFICIENT_QUANTITY`; availability unchanged | ☐ |
 | A3b | Concurrency: no oversell | 10 parallel requests for listing 2 with 1 portion each (8 left) | exactly 8 × 201, 2 × 409, available = 0, status `FULLY_RESERVED` | ☐ |
 | A4 | Cancel restores availability | `DELETE /reservations/{id from A2}` as user 5 | 200/204; available back to 17 | ☐ |
@@ -61,10 +60,9 @@ Expected right after seeding:
 
 A3b example (bash):
 ```bash
-tokens=(demo-alex demo-sam demo-pantry)
 for i in $(seq 1 10); do
   curl -s -o /dev/null -w '%{http_code}\n' -X POST "$API/listings/2/reservations" \
-    -H 'Content-Type: application/json' -H "Authorization: Bearer ${tokens[i % 3]}" -d '{"quantity":1}' &
+    -H 'Content-Type: application/json' -H "X-Demo-User: $(( (i % 3) + 4 ))" -d '{"quantity":1}' &
 done; wait
 ```
 

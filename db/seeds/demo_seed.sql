@@ -15,16 +15,13 @@ INSERT INTO locations (id, name, description) VALUES
     (2, 'Riverside Cafe',             'Fictional demo cafe, pickup counter by the windows'),
     (3, 'Engineering Commons Kiosk',  'Fictional demo kiosk, no provider assigned yet');
 
--- Demo bearer tokens (send "Authorization: Bearer <token>" to the API). Only the
--- SHA-256 hash is stored. They are public demo credentials: anyone who reads this
--- file can use them, so never reuse them outside the demo environment.
-INSERT INTO users (id, display_name, demo_identifier, role, location_id, token_hash) VALUES
-    (1, 'Demo Admin',             'admin@example.org',            'ADMIN',     NULL, encode(sha256('demo-admin'::bytea), 'hex')),
-    (2, 'North Hall Kitchen',     'north.kitchen@example.org',    'PROVIDER',  1,    encode(sha256('demo-north-kitchen'::bytea), 'hex')),
-    (3, 'Riverside Cafe Staff',   'riverside.staff@example.org',  'PROVIDER',  2,    encode(sha256('demo-riverside-staff'::bytea), 'hex')),
-    (4, 'Alex (demo student)',    'alex@example.org',             'RECIPIENT', NULL, encode(sha256('demo-alex'::bytea), 'hex')),
-    (5, 'Sam (demo student)',     'sam@example.org',              'RECIPIENT', NULL, encode(sha256('demo-sam'::bytea), 'hex')),
-    (6, 'Campus Pantry (demo)',   'pantry@example.org',           'RECIPIENT', NULL, encode(sha256('demo-pantry'::bytea), 'hex'));
+INSERT INTO users (id, display_name, demo_identifier, role, location_id) VALUES
+    (1, 'Demo Admin',             'admin@example.org',            'ADMIN',     NULL),
+    (2, 'North Hall Kitchen',     'north.kitchen@example.org',    'PROVIDER',  1),
+    (3, 'Riverside Cafe Staff',   'riverside.staff@example.org',  'PROVIDER',  2),
+    (4, 'Alex (demo student)',    'alex@example.org',             'RECIPIENT', NULL),
+    (5, 'Sam (demo student)',     'sam@example.org',              'RECIPIENT', NULL),
+    (6, 'Campus Pantry (demo)',   'pantry@example.org',           'RECIPIENT', NULL);
 
 -- quantity_available always equals quantity_offered minus non-cancelled reservations.
 INSERT INTO listings (id, provider_id, location_id, title, description,

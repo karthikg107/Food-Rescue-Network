@@ -11,18 +11,6 @@ export const DEMO_USERS: User[] = [
   { id: 6, displayName: 'Campus Pantry (demo)', role: 'RECIPIENT', locationId: null },
 ];
 
-// Public demo bearer tokens, matching the token_hash values in
-// db/seeds/demo_seed.sql. The real API identifies the acting user by these.
-// They are not secrets: anyone with the repo can read them (demo only).
-export const DEMO_TOKENS: Record<Id, string> = {
-  1: 'demo-admin',
-  2: 'demo-north-kitchen',
-  3: 'demo-riverside-staff',
-  4: 'demo-alex',
-  5: 'demo-sam',
-  6: 'demo-pantry',
-};
-
 const DEFAULT_USER_ID = 4;
 // v2: IDs changed from strings to the database's numeric IDs.
 const STORAGE_KEY = 'frn.actingUserId.v2';

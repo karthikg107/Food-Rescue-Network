@@ -5,7 +5,7 @@ const { requireRole } = require('../auth');
 const { parse, schemas } = require('../validation');
 const { forbidden } = require('../errors');
 const {
-  LISTING_COLUMNS, LISTING_FROM, EFFECTIVE_STATUS_SQL, listingToJson, reservationToJson, iso,
+  LISTING_COLUMNS, LISTING_FROM, listingToJson, reservationToJson, iso,
 } = require('../serialize');
 const { cancelReservation, recordHandoff } = require('../services/reservations');
 
@@ -13,7 +13,7 @@ const pkg = require('../../package.json');
 
 function healthRouter({ pool }) {
   const router = express.Router();
-  // GET /health: process is up and the database answers.
+  // GET /health: the process is up and the database answers.
   router.get('/', async (req, res) => {
     let db = 'ok';
     try {
@@ -28,7 +28,7 @@ function healthRouter({ pool }) {
       status: db === 'ok' ? 'ok' : 'degraded',
       db,
       version: process.env.APP_VERSION ?? pkg.version,
-      uptime_s: Math.round(process.uptime()),
+      uptimeSeconds: Math.round(process.uptime()),
       time: new Date().toISOString(),
     });
   });
@@ -37,31 +37,31 @@ function healthRouter({ pool }) {
 
 function locationsRouter({ pool }) {
   const router = express.Router();
-  // GET /locations: active pickup locations, for filters and the listing form.
+  // GET /locations: active pickup locations for the browse filter and the listing form.
   router.get('/', async (req, res) => {
     const { rows } = await pool.query(
-      "SELECT id, name, coalesce(description, '') AS description FROM locations WHERE is_active ORDER BY name");
-    res.json({ data: rows });
+      'SELECT id, name, description FROM locations WHERE is_active ORDER BY name');
+    res.json(rows.map((r) => ({ id: r.id, name: r.name, description: r.description ?? '' })));
   });
   return router;
 }
 
-function reservationsRouter({ pool }) {
+function reservationsRouter({ pool, config }) {
   const router = express.Router();
 
-  // DELETE /reservations/:id: recipient cancels before the deadline.
+  // DELETE /reservations/:id: the recipient (or an admin) cancels before the deadline.
   router.delete('/:id', requireRole('RECIPIENT', 'ADMIN'), async (req, res) => {
     const { id } = parse(schemas.idParam, req.params);
-    const { reservation, quantityRestored } = await cancelReservation(pool, { reservationId: id, user: req.user });
-    res.json({ data: { reservation: reservationToJson(reservation), quantity_restored: quantityRestored } });
+    const { reservation, listing } = await cancelReservation(pool, { reservationId: id, user: req.user });
+    res.json({ reservation: reservationToJson(reservation), listing: listingToJson(listing, config) });
   });
 
-  // PATCH /reservations/:id {status: COLLECTED|NO_SHOW}: provider records the handoff.
+  // PATCH /reservations/:id {status: COLLECTED|NO_SHOW}: the provider records the handoff.
   router.patch('/:id', requireRole('PROVIDER', 'ADMIN'), async (req, res) => {
     const { id } = parse(schemas.idParam, req.params);
     const { status } = parse(schemas.reservationPatch, req.body ?? {});
     const reservation = await recordHandoff(pool, { reservationId: id, status, user: req.user });
-    res.json({ data: reservationToJson(reservation) });
+    res.json(reservationToJson(reservation));
   });
 
   return router;
@@ -71,40 +71,40 @@ function meRouter({ pool, config }) {
   const router = express.Router();
   router.use(requireRole());
 
-  // GET /me: who the token belongs to, so the frontend can show the right screens.
+  // GET /me: the acting demo account, same shape as the frontend's User type.
   router.get('/', (req, res) => {
-    res.json({ data: { id: req.user.id, display_name: req.user.displayName, role: req.user.role } });
+    const u = req.user;
+    res.json({ id: u.id, displayName: u.displayName, role: u.role, locationId: u.locationId });
   });
 
-  // GET /me/reservations: the signed-in recipient's reservations, newest first.
+  // GET /me/reservations: the user's reservations, newest first, each with its
+  // listing (api-contract request 2).
   router.get('/reservations', async (req, res) => {
     const { rows } = await pool.query(
-      `SELECT ${LISTING_COLUMNS}, r.quantity, r.id AS reservation_id, r.status AS reservation_status,
-              r.recipient_id,
-              r.created_at AS reservation_created_at, r.updated_at AS reservation_updated_at
+      `SELECT ${LISTING_COLUMNS},
+              r.id AS r_id, r.listing_id AS r_listing_id, r.recipient_id AS r_recipient_id,
+              r.quantity AS r_quantity, r.status AS r_status,
+              r.created_at AS r_created_at, r.updated_at AS r_updated_at
          FROM reservations r
-         JOIN listings l ON l.id = r.listing_id
-         JOIN users p ON p.id = l.provider_id
+         JOIN listings l    ON l.id = r.listing_id
+         JOIN users p       ON p.id = l.provider_id
          JOIN locations loc ON loc.id = l.location_id
         WHERE r.recipient_id = $1
-        ORDER BY r.created_at DESC
-        LIMIT 200`,
+        ORDER BY r.created_at DESC, r.id DESC
+        LIMIT 500`,
       [req.user.id],
     );
-    const now = new Date();
-    res.json({
-      data: rows.map((r) => ({
-        id: r.reservation_id,
-        listing_id: r.id,
-        recipient_id: r.recipient_id,
-        quantity: r.quantity,
-        status: r.reservation_status,
-        can_cancel: r.reservation_status === 'RESERVED' && r.allow_cancellation && r.pickup_end > now,
-        created_at: iso(r.reservation_created_at),
-        updated_at: iso(r.reservation_updated_at),
-        listing: listingToJson(r, config),
-      })),
-    });
+    res.json(rows.map((r) => ({
+      id: r.r_id,
+      listingId: r.r_listing_id,
+      recipientId: r.r_recipient_id,
+      recipientName: req.user.displayName,
+      quantity: r.r_quantity,
+      status: r.r_status,
+      createdAt: iso(r.r_created_at),
+      updatedAt: iso(r.r_updated_at),
+      listing: listingToJson(r, config),
+    })));
   });
 
   return router;
@@ -113,40 +113,34 @@ function meRouter({ pool, config }) {
 function providerRouter({ pool, config }) {
   const router = express.Router();
 
-  // GET /provider/listings: a provider's listings (all statuses) with their reservations.
-  // Admins see every provider's, or one provider's with ?provider_id=.
+  // GET /provider/listings: the provider's listings in every status, latest
+  // deadline first, each with its reservations. Admins see all listings, or
+  // one provider's with ?providerId=.
   router.get('/listings', requireRole('PROVIDER', 'ADMIN'), async (req, res) => {
     const q = parse(schemas.providerQuery, req.query);
-    if (q.provider_id !== undefined && req.user.role !== 'ADMIN') {
+    if (q.providerId !== undefined && req.user.role !== 'ADMIN') {
       throw forbidden('Only an admin can view another provider\'s listings.');
     }
-    const where = [];
-    const params = [];
-    const providerId = req.user.role === 'ADMIN' ? q.provider_id : req.user.id;
-    if (providerId !== undefined) { params.push(providerId); where.push(`l.provider_id = $${params.length}`); }
-    if (q.status) { params.push(q.status); where.push(`(${EFFECTIVE_STATUS_SQL}) = $${params.length}`); }
-
+    const providerId = req.user.role === 'ADMIN' ? (q.providerId ?? null) : req.user.id;
     const listings = await pool.query(
       `SELECT ${LISTING_COLUMNS} ${LISTING_FROM}
-        ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+        WHERE ($1::bigint IS NULL OR l.provider_id = $1)
         ORDER BY l.pickup_end DESC, l.id DESC
         LIMIT 500`,
-      params,
+      [providerId],
     );
     const ids = listings.rows.map((l) => l.id);
     const reservations = ids.length === 0 ? { rows: [] } : await pool.query(
       `SELECT r.*, u.display_name AS recipient_name
          FROM reservations r JOIN users u ON u.id = r.recipient_id
         WHERE r.listing_id = ANY($1::bigint[])
-        ORDER BY r.created_at ASC`,
+        ORDER BY r.created_at ASC, r.id ASC`,
       [ids],
     );
     const byListing = new Map(ids.map((id) => [id, []]));
     for (const r of reservations.rows) byListing.get(r.listing_id).push(reservationToJson(r));
 
-    res.json({
-      data: listings.rows.map((l) => ({ ...listingToJson(l, config), reservations: byListing.get(l.id) })),
-    });
+    res.json(listings.rows.map((l) => ({ ...listingToJson(l, config), reservations: byListing.get(l.id) })));
   });
 
   return router;
@@ -156,30 +150,27 @@ function adminRouter({ pool }) {
   const router = express.Router();
   router.use(requireRole('ADMIN'));
 
-  // GET /admin/impact: project-wide totals. Demo figures, in portions only.
-  // Reads the shared v_impact_totals view (db/migrations/V002), so the API, the
-  // demo checklist and `dbtool.py impact` always report the same numbers.
+  // GET /admin/impact: v_impact_totals in camelCase (api-contract request 7).
+  // Demo/project totals, in portions only.
   router.get('/impact', async (req, res) => {
     const { rows: [t] } = await pool.query('SELECT * FROM v_impact_totals');
     res.json({
-      data: {
-        label: 'Demo/project totals (fictional data, counted in portions)',
-        portions_listed: t.portions_listed,
-        portions_reserved: t.portions_reserved,
-        portions_collected: t.portions_collected,
-        portions_no_show: t.portions_no_show,
-        portions_expired: t.portions_expired,
-        portions_available_now: t.portions_available_now,
-        listings: t.listings_total,
-        listings_by_status: {
-          ACTIVE: t.listings_active,
-          FULLY_RESERVED: t.listings_fully_reserved,
-          EXPIRED: t.listings_expired,
-          CANCELLED: t.listings_cancelled,
-          COMPLETED: t.listings_completed,
-        },
-        generated_at: new Date().toISOString(),
+      label: 'Demo/project totals (fictional data, counted in portions)',
+      portionsListed: t.portions_listed,
+      portionsReserved: t.portions_reserved,
+      portionsCollected: t.portions_collected,
+      portionsNoShow: t.portions_no_show,
+      portionsExpired: t.portions_expired,
+      portionsAvailableNow: t.portions_available_now,
+      listingsByStatus: {
+        ACTIVE: t.listings_active,
+        FULLY_RESERVED: t.listings_fully_reserved,
+        EXPIRED: t.listings_expired,
+        CANCELLED: t.listings_cancelled,
+        COMPLETED: t.listings_completed,
       },
+      listingsTotal: t.listings_total,
+      generatedAt: new Date().toISOString(),
     });
   });
 

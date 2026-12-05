@@ -7,9 +7,7 @@
     "start": "node src/server.js",
     "dev": "node --watch --env-file-if-exists=.env src/server.js",
     "db:local": "node scripts/local-db.js",
-    "db:migrate": "node --env-file-if-exists=.env scripts/migrate.js",
-    "db:seed": "node --env-file-if-exists=.env scripts/migrate.js --seed",
-    "test": "node --test --test-concurrency=1 \"test/**/*.test.js\""
+    "test": "node --test --test-concurrency=1 test/"
   },
   "license": "UNLICENSED",
   "type": "commonjs",

@@ -2,19 +2,23 @@
 # One-time setup of an EC2 instance (Amazon Linux 2023) to run the API.
 # Run as root, e.g. as EC2 user data or once through SSM Run Command:
 #
-#   sudo AWS_REGION=us-east-1 SSM_PARAMETER_PREFIX=/food-rescue/demo/api/ \
+#   sudo AWS_REGION=us-east-1 DB_HOST=<rds-endpoint> DB_USER=<app db user> \
 #        CORS_ORIGINS=http://<frontend-bucket>.s3-website-us-east-1.amazonaws.com \
 #        bash bootstrap-ec2.sh
 #
-# Safe to re-run. It installs Node.js, creates the service user and directories,
-# and writes the non-secret service environment. Secrets (DATABASE_URL) stay in
-# SSM Parameter Store and are read by the API at startup.
+# Safe to re-run. It installs Node.js (and Python + pg8000 for db/dbtool.py),
+# creates the service user and directories, and writes the non-secret service
+# environment. The DB password stays in SSM Parameter Store (/frn/db/app-password)
+# and is read by the API at startup.
 # The systemd unit is installed by the first deploy (remote-install.sh).
 set -euo pipefail
 
 : "${AWS_REGION:?set AWS_REGION}"
-: "${SSM_PARAMETER_PREFIX:?set SSM_PARAMETER_PREFIX, e.g. /food-rescue/demo/api/}"
-PORT="${PORT:-80}"
+: "${DB_HOST:?set DB_HOST to the RDS endpoint}"
+: "${DB_USER:?set DB_USER to the app DB user, not the RDS master user}"
+DB_NAME="${DB_NAME:-foodrescue}"
+DB_PASSWORD_SSM_PARAM="${DB_PASSWORD_SSM_PARAM:-/frn/db/app-password}"
+PORT="${PORT:-8080}"
 CORS_ORIGINS="${CORS_ORIGINS:-}"
 NODE_MAJOR="${NODE_MAJOR:-24}"
 APP_USER=foodrescue
@@ -47,6 +51,9 @@ fi
 log "node $(node -v), npm $(npm -v)"
 
 command -v aws >/dev/null || { log "installing AWS CLI"; dnf install -y awscli; }
+# db/dbtool.py runs migrations from this instance (RDS is private).
+command -v pip3 >/dev/null || dnf install -y python3-pip
+python3 -c 'import pg8000' 2>/dev/null || pip3 install --quiet pg8000
 
 # --- user and directories ---
 id "$APP_USER" >/dev/null 2>&1 || useradd --system --home-dir "$APP_DIR" --shell /sbin/nologin "$APP_USER"
@@ -63,9 +70,13 @@ cat > "$ENV_DIR/env" <<EOF
 NODE_ENV=production
 PORT=${PORT}
 AWS_REGION=${AWS_REGION}
-SSM_PARAMETER_PREFIX=${SSM_PARAMETER_PREFIX}
-DB_SSL=true
-DB_SSL_CA_PATH=${APP_DIR}/rds-global-bundle.pem
+DB_HOST=${DB_HOST}
+DB_PORT=5432
+DB_NAME=${DB_NAME}
+DB_USER=${DB_USER}
+DB_PASSWORD_SSM_PARAM=${DB_PASSWORD_SSM_PARAM}
+DB_SSL=verify
+DB_SSL_CA=${APP_DIR}/rds-global-bundle.pem
 CORS_ORIGINS=${CORS_ORIGINS}
 LOG_LEVEL=info
 EOF
