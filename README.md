@@ -12,7 +12,9 @@ before a pickup deadline. A cloud computing course project on AWS.
 
 - Database ↔ API ↔ frontend contract: [`docs/integration-notes.md`](docs/integration-notes.md)
 - What the frontend needs from the API: [`docs/api-contract.md`](docs/api-contract.md)
+- Architecture on AWS (diagram + who owns what): [`docs/architecture.md`](docs/architecture.md)
 - Acceptance checklist and demo script: [`docs/demo-checklist.md`](docs/demo-checklist.md)
+- Database and expiry job on AWS, step by step: [`docs/database-and-expiry-runbook.md`](docs/database-and-expiry-runbook.md)
 - Whole-stack check on your machine (needs Docker): `scripts/e2e-local.sh`
 
 All demo data is fictional. This is a course prototype, not a food-safety service.
