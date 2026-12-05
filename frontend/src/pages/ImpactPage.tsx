@@ -1,6 +1,7 @@
 import { api } from '../api';
 import { ErrorState, Loading } from '../components/States';
 import { useAsync } from '../lib/useAsync';
+import { useDocumentTitle } from '../lib/useDocumentTitle';
 
 // Definitions follow the v_impact_totals view in the database.
 const TILES = [
@@ -13,6 +14,7 @@ const TILES = [
 ] as const;
 
 export function ImpactPage() {
+  useDocumentTitle('Impact');
   const impact = useAsync(() => api.impact(), []);
 
   return (

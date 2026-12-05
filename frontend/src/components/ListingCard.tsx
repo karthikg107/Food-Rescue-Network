@@ -10,9 +10,9 @@ export function ListingCard({ listing }: { listing: Listing }) {
       {listing.imageUrl && <img className="card-img" src={listing.imageUrl} alt="" loading="lazy" />}
       <div className="card-body">
         <div className="card-top">
-          <h3>
+          <h2>
             <Link to={`/listings/${listing.id}`}>{listing.title}</Link>
-          </h3>
+          </h2>
           <StatusBadge status={listing.status} />
         </div>
         <p className="muted">

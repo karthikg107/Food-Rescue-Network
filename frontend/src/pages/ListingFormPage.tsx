@@ -2,9 +2,11 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, type Listing, type ListingInput, type Location } from '../api';
 import { useUser } from '../auth/UserContext';
+import { Field } from '../components/Field';
 import { EmptyState, ErrorState, Loading, Notice } from '../components/States';
 import { fromLocalInputValue, toLocalInputValue } from '../lib/time';
 import { errorMessage, useAsync } from '../lib/useAsync';
+import { useDocumentTitle } from '../lib/useDocumentTitle';
 import {
   LIMITS,
   validateListingForm,
@@ -61,6 +63,7 @@ export function ListingFormPage() {
   const param = useParams().id;
   const id = param === undefined ? null : Number(param);
   const { user } = useUser();
+  useDocumentTitle(id === null ? 'New listing' : 'Edit listing');
 
   const locations = useAsync(() => api.listLocations(), []);
   const existing = useAsync<Listing | null>(() => (id !== null ? api.getListing(id) : Promise.resolve(null)), [id]);
@@ -72,11 +75,11 @@ export function ListingFormPage() {
   const listing = existing.data;
   if (listing) {
     if (user.role !== 'ADMIN' && listing.providerId !== user.id) {
-      return <EmptyState title="You can only edit your own listings" />;
+      return <EmptyState title="You can only edit your own listings" pageHeading />;
     }
     if (listing.status !== 'ACTIVE' && listing.status !== 'FULLY_RESERVED') {
       return (
-        <EmptyState title="This listing can no longer be edited">
+        <EmptyState title="This listing can no longer be edited" pageHeading>
           <p>
             It is {listing.status.toLowerCase().replace('_', ' ')}. <Link to="/provider">Back to my listings</Link>
           </p>
@@ -132,99 +135,90 @@ function ListingForm({ listing, locations }: { listing: Listing | null; location
     }
   }
 
-  const fieldProps = (field: TextField) => ({
-    id: `f-${field}`,
-    value: values[field],
-    onChange: set(field),
-    'aria-invalid': errors[field] ? true : undefined,
-    'aria-describedby': errors[field] ? `e-${field}` : undefined,
-  });
-  const fieldError = (field: TextField) =>
-    errors[field] && (
-      <span id={`e-${field}`} className="field-error">
-        {errors[field]}
-      </span>
-    );
+  const bind = (field: TextField) => ({ value: values[field], onChange: set(field) });
+  const fieldBase = (field: TextField) => ({ id: `f-${field}`, error: errors[field] });
 
   return (
     <section className="form-page">
       <Link to="/provider" className="back">
-        ← My listings
+        <span aria-hidden="true">← </span>My listings
       </Link>
       <h1>{editing ? 'Edit listing' : 'New listing'}</h1>
 
       {submitError && (
-        <Notice kind="error" onDismiss={() => setSubmitError(null)}>
+        <Notice kind="error" onDismiss={() => setSubmitError(null)} focusOnShow>
           {submitError}
         </Notice>
       )}
 
       <form className="card card-body form" onSubmit={submit} noValidate>
-        <label className="field">
-          Title <span className="req">required</span>
-          <input type="text" maxLength={LIMITS.titleMax} placeholder="e.g. Vegetable biryani trays" {...fieldProps('title')} />
-          {fieldError('title')}
-        </label>
+        <Field {...fieldBase('title')} label="Title" required>
+          {(c) => <input {...c} {...bind('title')} type="text" maxLength={LIMITS.titleMax} placeholder="e.g. Vegetable biryani trays" />}
+        </Field>
 
-        <label className="field">
-          Description
-          <textarea rows={4} maxLength={LIMITS.descriptionMax} placeholder="What it is, how it's packed, and any allergens you know of" {...fieldProps('description')} />
-          {fieldError('description')}
-        </label>
+        <Field {...fieldBase('description')} label="Description" hint="What it is, how it's packed, and any allergens you know of.">
+          {(c) => <textarea {...c} {...bind('description')} rows={4} maxLength={LIMITS.descriptionMax} />}
+        </Field>
 
         <div className="field-row">
-          <label className="field">
-            Portions offered <span className="req">required</span>
-            <input type="number" inputMode="numeric" min={Math.max(1, reserved)} max={LIMITS.quantityMax} step={1} {...fieldProps('quantityOffered')} />
-            {reserved > 0 && <span className="hint">{reserved} already reserved</span>}
-            {fieldError('quantityOffered')}
-          </label>
+          <Field
+            {...fieldBase('quantityOffered')}
+            label="Portions offered"
+            required
+            hint={reserved > 0 ? `${reserved} already reserved` : undefined}
+          >
+            {(c) => (
+              <input {...c} {...bind('quantityOffered')} type="number" inputMode="numeric" min={Math.max(1, reserved)} max={LIMITS.quantityMax} step={1} />
+            )}
+          </Field>
 
-          <label className="field">
-            Pickup location <span className="req">required</span>
-            <select {...fieldProps('locationId')}>
-              <option value="">Choose a location</option>
-              {locations.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name}
-                </option>
-              ))}
-            </select>
-            {fieldError('locationId')}
-          </label>
+          <Field {...fieldBase('locationId')} label="Pickup location" required>
+            {(c) => (
+              <select {...c} {...bind('locationId')}>
+                <option value="">Choose a location</option>
+                {locations.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
         </div>
 
         <div className="field-row">
-          <label className="field">
-            Pickup starts <span className="req">required</span>
-            <input type="datetime-local" {...fieldProps('pickupStart')} />
-            {fieldError('pickupStart')}
-          </label>
-          <label className="field">
-            Pickup deadline <span className="req">required</span>
-            <input type="datetime-local" {...fieldProps('pickupEnd')} />
-            <span className="hint">The listing expires automatically at this time.</span>
-            {fieldError('pickupEnd')}
-          </label>
+          <Field {...fieldBase('pickupStart')} label="Pickup starts" required>
+            {(c) => <input {...c} {...bind('pickupStart')} type="datetime-local" />}
+          </Field>
+          <Field
+            {...fieldBase('pickupEnd')}
+            label="Pickup deadline"
+            required
+            hint="The listing expires automatically at this time."
+          >
+            {(c) => <input {...c} {...bind('pickupEnd')} type="datetime-local" />}
+          </Field>
         </div>
 
-        <label className="field">
-          Photo link (optional)
-          <input type="url" placeholder="https://…" {...fieldProps('imageUrl')} />
-          {fieldError('imageUrl')}
-        </label>
+        <Field {...fieldBase('imageUrl')} label="Photo link (optional)" hint="A full https:// link.">
+          {(c) => <input {...c} {...bind('imageUrl')} type="url" />}
+        </Field>
 
-        <label className="check">
+        <div className="check">
           <input
+            id="f-allowCancellation"
             type="checkbox"
+            aria-describedby="f-allowCancellation-hint"
             checked={values.allowCancellation}
             onChange={(e) => setValues((v) => ({ ...v, allowCancellation: e.target.checked }))}
           />
-          <span>
-            Let recipients cancel before the deadline
-            <span className="hint"> Cancelled portions go back on offer.</span>
-          </span>
-        </label>
+          <div>
+            <label htmlFor="f-allowCancellation">Let recipients cancel before the deadline</label>
+            <span id="f-allowCancellation-hint" className="hint">
+              Cancelled portions go back on offer.
+            </span>
+          </div>
+        </div>
 
         <div className="row-actions">
           <button type="submit" className="btn btn-primary" disabled={saving}>

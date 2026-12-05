@@ -1,4 +1,5 @@
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { useEffect, useRef } from 'react';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { USING_MOCK_API } from '../api';
 import { addShortLivedListing, resetMockData } from '../api/mockApi';
 import type { Role } from '../api/types';
@@ -16,14 +17,30 @@ const NAV: { to: string; label: string; roles: Role[] }[] = [
 export function Layout() {
   const { user, switchUser } = useUser();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const mainRef = useRef<HTMLElement>(null);
+  const shownPath = useRef(pathname);
+
+  // After moving to another page, put keyboard and screen-reader focus at the
+  // start of the new content, unless the page already focused something there
+  // (such as a success message).
+  useEffect(() => {
+    if (shownPath.current === pathname) return;
+    shownPath.current = pathname;
+    const main = mainRef.current;
+    if (main && !main.contains(document.activeElement)) main.focus();
+  }, [pathname]);
 
   return (
     <div className="app">
+      <a className="skip-link" href="#main">
+        Skip to main content
+      </a>
       <header className="header">
         <div className="header-inner">
-          <NavLink to="/" className="brand">
+          <Link to="/" className="brand">
             Food Rescue Network
-          </NavLink>
+          </Link>
           <nav className="nav" aria-label="Main">
             {NAV.filter((n) => n.roles.includes(user.role)).map((n) => (
               <NavLink key={n.to} to={n.to} end>
@@ -77,7 +94,7 @@ export function Layout() {
         </div>
       )}
 
-      <main className="main">
+      <main id="main" className="main" ref={mainRef} tabIndex={-1}>
         <Outlet />
       </main>
 

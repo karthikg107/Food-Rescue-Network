@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { errorMessage } from '../lib/useAsync';
 
 export function Loading({ label = 'Loading…' }: { label?: string }) {
@@ -10,10 +10,20 @@ export function Loading({ label = 'Loading…' }: { label?: string }) {
   );
 }
 
-export function EmptyState({ title, children }: { title: string; children?: ReactNode }) {
+/** `pageHeading`: this message is the whole page, so its title is the page's h1. */
+export function EmptyState({
+  title,
+  children,
+  pageHeading = false,
+}: {
+  title: string;
+  children?: ReactNode;
+  pageHeading?: boolean;
+}) {
+  const Title = pageHeading ? 'h1' : 'p';
   return (
     <div className="state state-empty">
-      <p className="state-title">{title}</p>
+      <Title className="state-title">{title}</Title>
       {children}
     </div>
   );
@@ -37,17 +47,33 @@ export function Notice({
   kind,
   children,
   onDismiss,
+  focusOnShow = false,
 }: {
   kind: 'success' | 'error';
   children: ReactNode;
   onDismiss?: () => void;
+  /**
+   * Move focus here when shown. Use it for the result of an action whose
+   * button disappears or is disabled, so keyboard focus isn't lost and screen
+   * readers read the message.
+   */
+  focusOnShow?: boolean;
 }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focusOnShow) ref.current?.focus();
+  }, [focusOnShow]);
   return (
-    <div className={`notice notice-${kind}`} role={kind === 'error' ? 'alert' : 'status'}>
+    <div
+      ref={ref}
+      tabIndex={focusOnShow ? -1 : undefined}
+      className={`notice notice-${kind}`}
+      role={kind === 'error' ? 'alert' : 'status'}
+    >
       <div>{children}</div>
       {onDismiss && (
-        <button type="button" className="notice-close" onClick={onDismiss} aria-label="Dismiss">
-          ×
+        <button type="button" className="notice-close" onClick={onDismiss} aria-label="Dismiss message">
+          <span aria-hidden="true">×</span>
         </button>
       )}
     </div>

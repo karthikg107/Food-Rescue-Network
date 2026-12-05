@@ -1,12 +1,14 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, ApiError, type Reservation } from '../api';
 import { useUser } from '../auth/UserContext';
+import { Field } from '../components/Field';
 import { Portions } from '../components/Portions';
 import { ErrorState, Loading, Notice } from '../components/States';
 import { StatusBadge } from '../components/StatusBadge';
 import { formatDateTime, formatWindow, relativeToNow } from '../lib/time';
 import { errorMessage, useAsync } from '../lib/useAsync';
+import { useDocumentTitle } from '../lib/useDocumentTitle';
 import { useNow } from '../lib/useNow';
 import { validateReservationQuantity } from '../lib/validation';
 
@@ -28,13 +30,17 @@ export function ListingDetailPage() {
   const [submitting, setSubmitting] = useState(false);
   const [confirmed, setConfirmed] = useState<Reservation | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const quantityRef = useRef<HTMLInputElement>(null);
+
+  const notFound = listing.error instanceof ApiError && listing.error.status === 404;
+  useDocumentTitle(listing.data?.title ?? (notFound ? 'Listing not found' : 'Listing'));
 
   if (listing.loading && !listing.data) return <Loading label="Loading listing…" />;
   if (listing.error) {
-    if (listing.error instanceof ApiError && listing.error.status === 404) {
+    if (notFound) {
       return (
         <section className="state">
-          <p className="state-title">Listing not found</p>
+          <h1 className="state-title">Listing not found</h1>
           <Link to="/">Back to available food</Link>
         </section>
       );
@@ -53,7 +59,10 @@ export function ListingDetailPage() {
     setConfirmed(null);
     const problem = validateReservationQuantity(quantity, l.quantityAvailable);
     setFieldError(problem);
-    if (problem) return;
+    if (problem) {
+      quantityRef.current?.focus();
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -72,12 +81,12 @@ export function ListingDetailPage() {
   return (
     <section className="detail">
       <Link to="/" className="back">
-        ← All available food
+        <span aria-hidden="true">← </span>All available food
       </Link>
 
       <div className="detail-layout">
         <div className="card">
-          {l.imageUrl && <img className="detail-img" src={l.imageUrl} alt={`Photo of ${l.title}`} />}
+          {l.imageUrl && <img className="detail-img" src={l.imageUrl} alt={l.title} />}
           <div className="card-body">
             <div className="card-top">
               <h1>{l.title}</h1>
@@ -105,7 +114,7 @@ export function ListingDetailPage() {
 
         <aside className="card card-body reserve-panel">
           {confirmed && (
-            <Notice kind="success" onDismiss={() => setConfirmed(null)}>
+            <Notice kind="success" onDismiss={() => setConfirmed(null)} focusOnShow>
               <strong>
                 Reserved {confirmed.quantity} portion{confirmed.quantity === 1 ? '' : 's'}.
               </strong>{' '}
@@ -114,7 +123,7 @@ export function ListingDetailPage() {
             </Notice>
           )}
           {submitError && (
-            <Notice kind="error" onDismiss={() => setSubmitError(null)}>
+            <Notice kind="error" onDismiss={() => setSubmitError(null)} focusOnShow>
               {submitError}
             </Notice>
           )}
@@ -122,27 +131,29 @@ export function ListingDetailPage() {
           {canReserve ? (
             <form onSubmit={reserve} noValidate>
               <h2>Reserve portions</h2>
-              <label className="field">
-                How many portions?
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  step={1}
-                  value={quantity}
-                  onChange={(e) => {
-                    setQuantity(e.target.value);
-                    setFieldError(null);
-                  }}
-                  aria-invalid={fieldError ? true : undefined}
-                  aria-describedby={fieldError ? 'qty-error' : undefined}
-                />
-                {fieldError && (
-                  <span id="qty-error" className="field-error">
-                    {fieldError}
-                  </span>
+              <Field
+                id="qty"
+                label="How many portions?"
+                hint={`${l.quantityAvailable} left`}
+                error={fieldError ?? undefined}
+              >
+                {(control) => (
+                  <input
+                    {...control}
+                    ref={quantityRef}
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={l.quantityAvailable}
+                    step={1}
+                    value={quantity}
+                    onChange={(e) => {
+                      setQuantity(e.target.value);
+                      setFieldError(null);
+                    }}
+                  />
                 )}
-              </label>
+              </Field>
               <button type="submit" className="btn btn-primary" disabled={submitting}>
                 {submitting ? 'Reserving…' : 'Reserve'}
               </button>
