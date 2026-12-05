@@ -181,6 +181,13 @@ SELECT * FROM v_impact_totals;   -- GET /admin/impact; label as "Demo/project to
 
 ## 5. Expiry Lambda ↔ everything else
 
+Student sandbox exception: `infra/STUDENT-LAB.md` documents the current course
+environment's read-only IAM restrictions. Its deployment reuses LabRole and
+configures a dedicated password on the same limited `expiry_lambda` DB role,
+removing `rds_iam` membership during bootstrap without editing migrations. The
+password is passed directly to the encrypted Lambda environment through the SDK;
+no NAT gateway or interface endpoint is added. Standard mode retains IAM auth.
+
 - Runs every 5 minutes (`rate(1 minute)` during the demo via `scripts/expiry/schedule.sh demo`).
 - Changes only `listings.status`, and only for rows that are `ACTIVE`/`FULLY_RESERVED` and past `pickup_end`. Re-running it is a no-op.
 - Writes one row per run into `expiry_runs` and one JSON log line, e.g.

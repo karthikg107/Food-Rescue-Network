@@ -18,7 +18,10 @@ jobs:
     uses: ./.github/workflows/ci.yml
   deploy:
     needs: checks
-    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    if: >-
+      vars.AWS_DEPLOYMENT_ENABLED == 'true' &&
+      ((vars.AWS_AUTH_MODE == 'student' && vars.AWS_LAB_USAGE_APPROVED == 'true') ||
+      (vars.AWS_AUTH_MODE == 'oidc' && vars.AWS_DEPLOY_ROLE_ARN != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -28,6 +31,8 @@ jobs:
       AWS_REGION: ${{ vars.AWS_REGION }}
       AWS_DEFAULT_REGION: ${{ vars.AWS_REGION }}
       STACK_NAME: ${{ vars.AWS_STACK_NAME || 'food-rescue-network' }}
+      FRN_ALLOW_LAB_USAGE: ${{ vars.AWS_AUTH_MODE == 'student' && vars.AWS_LAB_USAGE_APPROVED == 'true' && '1' || '0' }}
+      FRN_ALLOW_BILLABLE_AWS: ${{ vars.AWS_AUTH_MODE == 'oidc' && vars.AWS_DEPLOYMENT_ENABLED == 'true' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -39,10 +44,23 @@ jobs:
         with:
           python-version: '3.13'
       - run: pip install boto3
-      - uses: aws-actions/configure-aws-credentials@v4
+      - name: Configure standard account OIDC
+        if: vars.AWS_AUTH_MODE == 'oidc'
+        uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
+      - name: Configure temporary student lab credentials
+        if: vars.AWS_AUTH_MODE == 'student'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Validate student account and existing roles
+        if: vars.AWS_AUTH_MODE == 'student'
+        run: python scripts/infra/student.py preflight
       - name: Build expiry package
         run: bash scripts/expiry/package.sh
       - name: Deploy EC2 release and update Lambda
@@ -63,7 +81,9 @@ jobs:
       - name: Test, build and publish frontend
         working-directory: frontend
         run: bash scripts/deploy-frontend.sh
-      - name: Record deployment
+      - name: Verify the public deployment and expiry connectivity
+        run: python scripts/infra/check.py
+      - name: Record deployment outputs
         run: |
           {
             echo '### AWS deployment'

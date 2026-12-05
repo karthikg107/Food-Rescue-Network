@@ -17,16 +17,46 @@ def config():
     return json.loads(Path("/etc/frn/config.json").read_text())
 
 
-def app_password(ssm):
+def stored_password(ssm, name, stack=None):
     try:
-        return ssm.get_parameter(Name=PARAMETER, WithDecryption=True)["Parameter"]["Value"]
+        return ssm.get_parameter(Name=name, WithDecryption=True)["Parameter"]["Value"]
     except ssm.exceptions.ParameterNotFound:
         password = secrets.token_urlsafe(36)
         ssm.put_parameter(
-            Name=PARAMETER, Value=password, Type="SecureString", Overwrite=False,
-            Tags=[{"Key": "Project", "Value": "food-rescue-network"}],
+            Name=name, Value=password, Type="SecureString", Overwrite=False,
+            Tags=[{"Key": "Project", "Value": "food-rescue-network"}]
+                 + ([{"Key": "StackName", "Value": stack}] if stack else []),
         )
         return password
+
+
+def app_password(ssm, stack=None):
+    return stored_password(ssm, PARAMETER, stack)
+
+
+def administrator(settings, session):
+    if settings.get("DeploymentMode") == "student":
+        password = session.client("ssm").get_parameter(
+            Name=settings["MasterPasswordParameter"], WithDecryption=True
+        )["Parameter"]["Value"]
+        return {"username": "frn_admin", "password": password}
+    return json.loads(session.client("secretsmanager").get_secret_value(
+        SecretId=settings["DatabaseSecretArn"]
+    )["SecretString"])
+
+
+def configure_student_expiry(con, settings, session):
+    password = stored_password(session.client("ssm"), settings["ExpiryPasswordParameter"], settings.get("StackName"))
+    # V003 grants rds_iam on RDS. Its membership overrides password authentication.
+    # Student LabRole cannot be given a custom rds-db:connect policy, so use the
+    # same restricted DB role with a dedicated generated password instead.
+    con.run("""DO $$ BEGIN
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rds_iam') THEN
+            REVOKE rds_iam FROM expiry_lambda;
+        END IF;
+    END $$""")
+    statement = con.run("SELECT format('ALTER ROLE expiry_lambda PASSWORD %L', CAST(:password AS text))", password=password)[0][0]
+    con.run(statement)
 
 
 def environment(settings, password):
@@ -40,9 +70,7 @@ def environment(settings, password):
 
 
 def bootstrap(release, settings, session):
-    secret = json.loads(session.client("secretsmanager").get_secret_value(
-        SecretId=settings["DatabaseSecretArn"]
-    )["SecretString"])
+    secret = administrator(settings, session)
     env = environment(settings, secret["password"])
     env["DB_USER"] = secret["username"]
     subprocess.run(
@@ -55,7 +83,7 @@ def bootstrap(release, settings, session):
         timeout=15,
     )
     try:
-        password = app_password(session.client("ssm"))
+        password = app_password(session.client("ssm"), settings.get("StackName"))
         con.run("BEGIN")
         con.run("""DO $$ BEGIN
             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'frn_app') THEN
@@ -70,6 +98,8 @@ def bootstrap(release, settings, session):
         con.run("GRANT SELECT, INSERT, UPDATE, DELETE ON locations, users, listings, reservations TO frn_app")
         con.run("GRANT SELECT ON v_active_listings, v_impact_totals TO frn_app")
         con.run("GRANT USAGE, SELECT ON SEQUENCE locations_id_seq, users_id_seq, listings_id_seq, reservations_id_seq TO frn_app")
+        if settings.get("DeploymentMode") == "student":
+            configure_student_expiry(con, settings, session)
         con.run("COMMIT")
     except Exception:
         con.run("ROLLBACK")

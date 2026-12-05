@@ -93,6 +93,38 @@ class DatabaseIntegrationTests(unittest.TestCase):
             con.close()
         subprocess.run([sys.executable, str(ROOT / "db/dbtool.py"), "check"], env=self.env, check=True)
 
+    def test_student_bootstrap_uses_ssm_and_removes_iam_auth_membership(self):
+        admin = pg8000.native.Connection(**self.connection)
+        try:
+            admin.run("CREATE ROLE rds_iam")
+            admin.run("GRANT rds_iam TO expiry_lambda")
+            ssm = Mock()
+            passwords = {"/test/master": self.connection["password"], "/frn/db/app-password": "runtime-test-only",
+                         "/test/expiry": "student-expiry-test-only"}
+            ssm.get_parameter.side_effect = lambda Name, **kwargs: {"Parameter": {"Value": passwords[Name]}}
+            session = Mock()
+            session.client.return_value = ssm
+            settings = {"DeploymentMode": "student", "MasterPasswordParameter": "/test/master", "ExpiryPasswordParameter": "/test/expiry"}
+            # The disposable local instance's administrator name differs from RDS.
+            local_environment = {**self.env}
+            administrator = {"username": self.connection["user"], "password": self.connection["password"]}
+            self.assertEqual(database.administrator(settings, session), {"username": "frn_admin", "password": self.connection["password"]})
+            with patch.object(database, "administrator", return_value=administrator), \
+                 patch.object(database, "environment", return_value=local_environment), \
+                 patch.object(database.ssl, "create_default_context", return_value=False):
+                database.bootstrap(ROOT, settings, session)
+            self.assertFalse(admin.run("SELECT pg_has_role('expiry_lambda', 'rds_iam', 'MEMBER')")[0][0])
+            con = pg8000.native.Connection(**{**self.connection, "user": "expiry_lambda", "password": "student-expiry-test-only"})
+            try:
+                self.assertEqual(con.run("SELECT current_user"), [["expiry_lambda"]])
+            finally:
+                con.close()
+            self.assertTrue(all(call.args == ("ssm",) for call in session.client.call_args_list))
+        finally:
+            admin.run("REVOKE rds_iam FROM expiry_lambda")
+            admin.run("DROP ROLE rds_iam")
+            admin.close()
+
 
 if __name__ == "__main__":
     unittest.main()

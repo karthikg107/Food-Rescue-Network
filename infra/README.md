@@ -4,6 +4,13 @@ Owner: **Dereck**. This directory implements the infrastructure work for the cou
 It has been designed for one disposable demo environment per AWS account/region.
 The Lambda names and `/frn/db/app-password` are shared with Krishna's existing scripts.
 
+**For the provided student account, follow [STUDENT-LAB.md](STUDENT-LAB.md).**
+Student mode is the default: it reuses LabRole/LabInstanceProfile, uses `gp2`, and
+requires `us-east-1`. The verified Cloud Foundations sandbox deletes resources at
+session end. Live deployment is disabled until school-funded usage is explicitly
+authorized; no paid resources have been started. The standard account differences
+below apply only when `DEPLOYMENT_MODE=standard` is deliberately selected.
+
 ## Architecture
 
 ```mermaid
@@ -22,11 +29,11 @@ flowchart LR
 ```
 
 `stack.yaml` creates a VPC, one public subnet, two private subnets, route tables,
-an internet gateway, EC2 with an Elastic IP, private RDS PostgreSQL 16, an S3
+an internet gateway, EC2 (an Elastic IP only in standard mode), private RDS PostgreSQL 16, an S3
 website bucket, a private artifact bucket, instance and deployment roles,
 CloudWatch logs, three alarms, and an SNS alarm topic. No NAT gateway or SSH key is needed.
-The existing `scripts/expiry/` provisions the Lambda, schedule, role and Lambda
-security group after EC2 has applied the database migrations.
+After migrations, student mode deploys `student-expiry.yaml` with the shared role.
+Standard mode uses the existing `scripts/expiry/` to provision its separate role.
 
 The S3 website and EC2 API use HTTP for the course demo, matching the existing
 frontend deployment model. Do not use real accounts or sensitive data here.
@@ -40,11 +47,12 @@ the scripts deliberately do not change account-wide settings.
 - Infrastructure is declared in CloudFormation and deployed by `scripts/infra/deploy.sh`.
 - EC2 uses IMDSv2 and Systems Manager; only HTTP is exposed, and RDS accepts the
   API security group plus the expiry Lambda security group.
-- RDS generates its administrator password in Secrets Manager. EC2 applies
+- In standard mode, RDS generates its administrator password in Secrets Manager. EC2 applies
   migrations as that administrator, then creates the limited `frn_app` role and
   stores its generated password in SSM SecureString `/frn/db/app-password`.
   The backend receives application credentials through a root-readable runtime
-  environment file; its service cannot access EC2 instance metadata.
+  environment file; its service cannot access EC2 instance metadata. Student mode
+  uses SSM SecureStrings and password authentication for the restricted expiry role.
 - nginx implements CORS for the exact frontend origin, `X-Demo-User`, and the
   required methods. Requests under `/api/` are forwarded without that prefix.
 - Logs include nginx requests/errors, application stdout/stderr, cloud-init,
@@ -92,6 +100,9 @@ account already has a GitHub OIDC provider, bring its ARN so it can be reused.
 
 Requires AWS CLI, Node.js 22.12+, Python 3.11+ with pip, curl, and authenticated AWS access.
 Provisioning resources is billable; first check the selected identity.
+Student account instructions and funding controls are in `STUDENT-LAB.md`. For a
+standard account, set `DEPLOYMENT_MODE=standard` and set `FRN_ALLOW_BILLABLE_AWS=1`
+only after billable usage has been explicitly authorized.
 
 ```bash
 python3 -m venv .venv
@@ -127,12 +138,16 @@ After the first successful AWS deployment, add these **repository Actions variab
 | `AWS_REGION` | Chosen region |
 | `AWS_STACK_NAME` | `food-rescue-network` unless changed |
 | `AWS_DEPLOY_ROLE_ARN` | CloudFormation output `DeploymentRoleArn` |
+| `AWS_AUTH_MODE` | `oidc` for standard accounts; `student` uses the separate lab instructions |
+| `AWS_DEPLOYMENT_ENABLED` | `true` only after usage authorization and initial provisioning |
 
-The role uses short-lived OIDC credentials; no AWS access-key secrets are needed.
+The standard role uses short-lived OIDC credentials; no AWS access-key secrets are needed.
 Push the changes to `main`, or run **Deploy to AWS** manually from `main`.
 Deployments from other branches cannot assume the role. If you change the branch,
 change both workflow branch filters and the CloudFormation `GitHubBranch` parameter.
-If these variables are absent, checks run and deployment is skipped.
+If these variables are absent or deployment enablement is not true, checks run and
+deployment is skipped. Student mode uses the session credentials and additional
+funding approval described in `STUDENT-LAB.md`.
 
 The pipeline serializes deployments. It sends a source archive to EC2 using SSM,
 applies migrations, installs/restarts the backend if present, checks `/health`,

@@ -2,6 +2,21 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: Food Rescue Network - Dereck's networking, hosting, database and deployment access.
 
 Parameters:
+  DeploymentMode:
+    Type: String
+    Default: student
+    AllowedValues: [student, standard]
+  ExistingLabRoleArn:
+    Type: String
+    Default: ''
+    Description: Existing LabRole ARN, required in student mode; never modified by this stack.
+  ExistingLabInstanceProfile:
+    Type: String
+    Default: LabInstanceProfile
+  MasterPasswordParameter:
+    Type: String
+    Default: /frn/db/master-password
+    AllowedPattern: '/[A-Za-z0-9_./-]+'
   ProjectName:
     Type: String
     Default: food-rescue-network
@@ -40,8 +55,19 @@ Parameters:
     Description: Optional email for alarms; confirm the SNS subscription after deployment.
 
 Conditions:
-  CreateGitHubOidc: !Equals [!Ref ExistingGitHubOidcProviderArn, '']
+  IsStudent: !Equals [!Ref DeploymentMode, student]
+  IsStandard: !Equals [!Ref DeploymentMode, standard]
+  CreateGitHubOidc: !And
+    - !Equals [!Ref DeploymentMode, standard]
+    - !Equals [!Ref ExistingGitHubOidcProviderArn, '']
   HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
+
+Rules:
+  StudentRoleRequired:
+    RuleCondition: !Equals [!Ref DeploymentMode, student]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ExistingLabRoleArn, '']]
+        AssertDescription: Student mode requires the existing LabRole ARN.
 
 Resources:
   Vpc:
@@ -141,11 +167,15 @@ Resources:
       DBInstanceClass: !Ref DatabaseInstanceType
       DBName: foodrescue
       MasterUsername: frn_admin
-      ManageMasterUserPassword: true
-      EnableIAMDatabaseAuthentication: true
+      ManageMasterUserPassword: !If [IsStandard, true, !Ref 'AWS::NoValue']
+      MasterUserPassword: !If
+        - IsStudent
+        - !Sub '{{resolve:ssm-secure:${MasterPasswordParameter}}}'
+        - !Ref AWS::NoValue
+      EnableIAMDatabaseAuthentication: !If [IsStandard, true, false]
       AllocatedStorage: '20'
-      MaxAllocatedStorage: 30
-      StorageType: gp3
+      MaxAllocatedStorage: !If [IsStandard, 30, !Ref 'AWS::NoValue']
+      StorageType: !If [IsStudent, gp2, gp3]
       StorageEncrypted: true
       BackupRetentionPeriod: 1
       DeleteAutomatedBackups: true
@@ -230,6 +260,7 @@ Resources:
       RetentionInDays: 7
   ApiRole:
     Type: AWS::IAM::Role
+    Condition: IsStandard
     Properties:
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -260,6 +291,7 @@ Resources:
                   - !GetAtt DeployLogGroup.Arn
   ApiProfile:
     Type: AWS::IAM::InstanceProfile
+    Condition: IsStandard
     Properties:
       Roles: [!Ref ApiRole]
   ApiInstance:
@@ -268,13 +300,17 @@ Resources:
     Properties:
       ImageId: !Ref LatestAmi
       InstanceType: !Ref InstanceType
-      IamInstanceProfile: !Ref ApiProfile
+      IamInstanceProfile: !If [IsStudent, !Ref ExistingLabInstanceProfile, !Ref ApiProfile]
       SubnetId: !Ref PublicSubnet
       SecurityGroupIds: [!Ref ApiSecurityGroup]
       MetadataOptions: {HttpTokens: required, HttpEndpoint: enabled}
       BlockDeviceMappings:
         - DeviceName: /dev/xvda
-          Ebs: {VolumeSize: 12, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
+          Ebs:
+            VolumeSize: 12
+            VolumeType: !If [IsStudent, gp2, gp3]
+            Encrypted: true
+            DeleteOnTermination: true
       UserData:
         Fn::Base64: |
           #!/bin/bash
@@ -284,6 +320,7 @@ Resources:
       Tags: [{Key: Name, Value: !Sub '${ProjectName}-api'}]
   ApiAddress:
     Type: AWS::EC2::EIP
+    Condition: IsStandard
     DependsOn: GatewayAttachment
     Properties:
       Domain: vpc
@@ -296,6 +333,7 @@ Resources:
       ClientIdList: [sts.amazonaws.com]
   DeployRole:
     Type: AWS::IAM::Role
+    Condition: IsStandard
     Properties:
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -334,7 +372,7 @@ Resources:
                 Action: [ssm:GetCommandInvocation, ssm:DescribeInstanceInformation]
                 Resource: '*'
               - Effect: Allow
-                Action: [lambda:UpdateFunctionCode, lambda:GetFunctionConfiguration]
+                Action: [lambda:UpdateFunctionCode, lambda:GetFunctionConfiguration, lambda:InvokeFunction]
                 Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:frn-listing-expiry'
   AlarmTopic:
     Type: AWS::SNS::Topic
@@ -405,6 +443,21 @@ Resources:
       AlarmActions: [!Ref AlarmTopic]
 
 Outputs:
+  DeploymentMode:
+    Value: !Ref DeploymentMode
+  LabRoleArn:
+    Condition: IsStudent
+    Value: !Ref ExistingLabRoleArn
+  MasterPasswordParameter:
+    Condition: IsStudent
+    Value: !Ref MasterPasswordParameter
+  ExpiryPasswordParameter:
+    Condition: IsStudent
+    Value: /frn/db/expiry-password
+  VpcId:
+    Value: !Ref Vpc
+  DatabaseSecurityGroupId:
+    Value: !Ref DatabaseSecurityGroup
   FrontendBucket:
     Value: !Ref FrontendBucket
   FrontendUrl:
@@ -414,18 +467,26 @@ Outputs:
   ApiInstanceId:
     Value: !Ref ApiInstance
   ApiBaseUrl:
-    Value: !Sub 'http://${ApiAddress}/api'
+    Value: !If
+      - IsStudent
+      - !Sub 'http://${ApiInstance.PublicIp}/api'
+      - !Sub 'http://${ApiAddress}/api'
   InfrastructureHealthUrl:
-    Value: !Sub 'http://${ApiAddress}/infra-health'
+    Value: !If
+      - IsStudent
+      - !Sub 'http://${ApiInstance.PublicIp}/infra-health'
+      - !Sub 'http://${ApiAddress}/infra-health'
   DatabaseInstanceId:
     Value: !Ref Database
   DatabaseHost:
     Value: !GetAtt Database.Endpoint.Address
   DatabaseSecretArn:
+    Condition: IsStandard
     Value: !GetAtt Database.MasterUserSecret.SecretArn
   PrivateSubnetIds:
     Value: !Join [',', [!Ref PrivateSubnetA, !Ref PrivateSubnetB]]
   DeploymentRoleArn:
+    Condition: IsStandard
     Value: !GetAtt DeployRole.Arn
   ApiLogGroup:
     Value: !Ref ApiLogGroup

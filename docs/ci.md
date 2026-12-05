@@ -13,8 +13,14 @@
 
 A failing check shows on the pull request with the step that failed. Please
 merge only when all four are green. AWS deployment follows successful checks on
-`main` when the deployment role and region variables are configured; otherwise
+`main` when deployment is explicitly enabled and the chosen authentication mode,
+region and usage approval are configured; otherwise
 the deployment job is skipped. See `infra/README.md` for setup.
+
+The student sandbox uses the existing LabRole/LabInstanceProfile and temporary
+session credentials instead of GitHub OIDC. See `infra/STUDENT-LAB.md`; access
+credentials alone do not enable AWS usage, and an expired or reset lab requires
+new credentials (and provisioning again after a reset).
 
 To try the integration job's steps without GitHub, see the comments at the top
 of the workflow file: every step is plain shell, Python or Node.

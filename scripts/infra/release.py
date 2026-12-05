@@ -33,7 +33,22 @@ def stack_outputs(session, name):
     stack = session.client("cloudformation").describe_stacks(StackName=name)["Stacks"][0]
     values = {item["OutputKey"]: item["OutputValue"] for item in stack["Outputs"]}
     values["Region"] = session.region_name
+    values["StackName"] = stack.get("StackName", name)
     return values
+
+
+def require_deployment_permission(mode, region):
+    """Explicit usage approval is separate from authentication and from local checks."""
+    if mode == "student":
+        if region != "us-east-1":
+            raise RuntimeError("The student sandbox only permits us-east-1")
+        if os.environ.get("FRN_ALLOW_LAB_USAGE") != "1":
+            raise RuntimeError("Lab usage is not approved. Set FRN_ALLOW_LAB_USAGE=1 only after school-funded AWS usage is authorized.")
+    elif mode == "standard":
+        if os.environ.get("FRN_ALLOW_BILLABLE_AWS") != "1":
+            raise RuntimeError("Billable AWS deployment is disabled. Set FRN_ALLOW_BILLABLE_AWS=1 only after usage is authorized.")
+    else:
+        raise RuntimeError(f"Unknown deployment mode: {mode}")
 
 
 def remote_commands(bucket, key, digest, settings):
@@ -77,6 +92,7 @@ def wait_for_command(ssm, command_id, instance_id, timeout=1200):
 
 
 def deploy(session, settings):
+    require_deployment_permission(settings.get("DeploymentMode", "standard"), session.region_name)
     ssm = session.client("ssm")
     instance_id = settings["ApiInstanceId"]
     for attempt in range(60):
@@ -109,7 +125,11 @@ def deploy(session, settings):
     wait_for_command(ssm, command_id, instance_id)
 
 
-def update_expiry(session):
+def update_expiry(session, settings=None):
+    if settings and settings.get("DeploymentMode") == "student":
+        from student import deploy_expiry
+        deploy_expiry(session, settings["StackName"])
+        return
     package = ROOT / "lambda/expiry/build/expiry.zip"
     if not package.is_file():
         raise RuntimeError("Run scripts/expiry/package.sh before --update-expiry")
@@ -134,4 +154,4 @@ if __name__ == "__main__":
     else:
         deploy(aws_session, outputs)
         if args.update_expiry:
-            update_expiry(aws_session)
+            update_expiry(aws_session, outputs)

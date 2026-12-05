@@ -214,7 +214,7 @@ jobs:
           cache: pip
           cache-dependency-path: infra/requirements-dev.txt
       - run: pip install -r infra/requirements-dev.txt
-      - run: cfn-lint infra/stack.yaml
+      - run: cfn-lint infra/stack.yaml infra/student-expiry.yaml
       - run: python -m unittest discover -s infra/tests -v
       - run: python lambda/expiry/tests/test_handler.py -v
       - name: Check shell scripts

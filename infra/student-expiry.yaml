@@ -1,0 +1,86 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Student-lab expiry function using the existing LabRole; creates no IAM resources.
+Parameters:
+  LabRoleArn:
+    Type: String
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  PrivateSubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+  DatabaseSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  DatabaseHost:
+    Type: String
+  ArtifactBucket:
+    Type: String
+  PackageKey:
+    Type: String
+  FunctionName:
+    Type: String
+    Default: frn-listing-expiry
+Resources:
+  ExpirySecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Student expiry function to private PostgreSQL.
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          DestinationSecurityGroupId: !Ref DatabaseSecurityGroupId
+  DatabaseIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref DatabaseSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !Ref ExpirySecurityGroup
+  ExpiryLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${FunctionName}'
+      RetentionInDays: 7
+  ExpiryFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: [ExpiryLogs, DatabaseIngress]
+    Properties:
+      FunctionName: !Ref FunctionName
+      Runtime: python3.13
+      Handler: handler.handler
+      Role: !Ref LabRoleArn
+      MemorySize: 128
+      Timeout: 30
+      Code:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !Ref PackageKey
+      VpcConfig:
+        SubnetIds: !Ref PrivateSubnetIds
+        SecurityGroupIds: [!Ref ExpirySecurityGroup]
+      Environment:
+        Variables:
+          DB_HOST: !Ref DatabaseHost
+          DB_PORT: '5432'
+          DB_NAME: foodrescue
+          DB_USER: expiry_lambda
+          DB_SSL: verify
+  ExpirySchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub '${FunctionName}-schedule'
+      ScheduleExpression: rate(5 minutes)
+      # The deployment helper installs the password and tests the function first.
+      State: DISABLED
+      Targets: [{Id: expiry-lambda, Arn: !GetAtt ExpiryFunction.Arn}]
+  InvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ExpiryFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt ExpirySchedule.Arn
+      SourceAccount: !Ref AWS::AccountId
+Outputs:
+  FunctionName:
+    Value: !Ref ExpiryFunction
