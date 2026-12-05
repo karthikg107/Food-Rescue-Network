@@ -4,7 +4,7 @@ Node.js + Express REST API on PostgreSQL, implementing the team contract in
 `docs/integration-notes.md` and `docs/api-contract.md`.
 
 - Endpoint reference: [docs/API.md](docs/API.md)
-- Deploying to EC2: [docs/DEPLOY.md](docs/DEPLOY.md)
+- Deploying to AWS: done by Dereck's [`infra/`](../infra/README.md) on every push to `main`; how the API runs there: [docs/DEPLOY.md](docs/DEPLOY.md)
 - Schema, migrations, demo data: [../db/README.md](../db/README.md) (Krishna)
 
 ## Run locally
@@ -69,7 +69,8 @@ src/
 scripts/
   dev-db.js           applies db/migrations + seed for local dev and tests (dbtool-compatible)
   local-db.js         `npm run db:local`
-deploy/               deploy.sh, remote-install.sh, bootstrap-ec2.sh, systemd unit
+install.sh, start.sh  hooks infra/ uses on EC2: install dependencies, start the API
+deploy/               ALTERNATIVE standalone deploy scripts (not for the infra/ stack)
 ```
 
 ## Design notes
