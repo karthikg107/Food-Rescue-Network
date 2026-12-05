@@ -1,0 +1,11 @@
+[Unit]
+Description=Load Food Rescue Network database credentials from Parameter Store
+After=network-online.target
+Wants=network-online.target
+Before=frn-api.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/frn/infra-venv/bin/python /opt/frn/runtime/database.py environment
+User=root
+UMask=0077

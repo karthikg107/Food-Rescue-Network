@@ -1,0 +1,72 @@
+name: Deploy to AWS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Deployments are serialized; a newer push does not interrupt a database migration.
+concurrency:
+  group: aws-deployment
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+  deploy:
+    needs: checks
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_DEFAULT_REGION: ${{ vars.AWS_REGION }}
+      STACK_NAME: ${{ vars.AWS_STACK_NAME || 'food-rescue-network' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install boto3
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Build expiry package
+        run: bash scripts/expiry/package.sh
+      - name: Deploy EC2 release and update Lambda
+        run: python scripts/infra/release.py --update-expiry
+      - name: Configure frontend target
+        shell: bash
+        run: |
+          bucket=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --query "Stacks[0].Outputs[?OutputKey=='FrontendBucket'].OutputValue | [0]" --output text)
+          echo "FRONTEND_BUCKET=$bucket" >> "$GITHUB_ENV"
+          if [[ -f backend/start.sh ]]; then
+            api=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --query "Stacks[0].Outputs[?OutputKey=='ApiBaseUrl'].OutputValue | [0]" --output text)
+            echo "VITE_API_BASE_URL=$api" >> "$GITHUB_ENV"
+          else
+            echo '::warning::Backend is not implemented. Publishing the frontend in labeled demo mode.'
+            echo 'ALLOW_MOCK_DEPLOY=1' >> "$GITHUB_ENV"
+            echo 'VITE_USE_MOCK_API=true' >> "$GITHUB_ENV"
+          fi
+      - name: Test, build and publish frontend
+        working-directory: frontend
+        run: bash scripts/deploy-frontend.sh
+      - name: Record deployment
+        run: |
+          {
+            echo '### AWS deployment'
+            echo "Commit: $GITHUB_SHA"
+            python scripts/infra/release.py --outputs
+          } >> "$GITHUB_STEP_SUMMARY"

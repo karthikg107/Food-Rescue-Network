@@ -1,0 +1,30 @@
+[Unit]
+Description=Food Rescue Network backend API
+Requires=frn-db-env.service
+After=network-online.target frn-db-env.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=frn
+Group=frn
+WorkingDirectory=/opt/frn/current/backend
+EnvironmentFile=/run/frn/api.env
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/bash /opt/frn/current/backend/start.sh
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:/var/log/frn/api.log
+StandardError=append:/var/log/frn/api.log
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/frn
+# The application receives DB credentials from systemd and cannot use the EC2 role.
+IPAddressDeny=169.254.169.254/32
+IPAddressDeny=fd00:ec2::254/128
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
