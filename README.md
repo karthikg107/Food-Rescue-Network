@@ -6,7 +6,7 @@ students reserve portions before the pickup deadline. Runs on AWS.
 | Area | Folder | Owner |
 |---|---|---|
 | Frontend (React + Vite, deployed to S3) | [`frontend/`](frontend/README.md) | Ashok |
-| Backend API on EC2 | not started | Karthik |
+| Backend API on EC2 (Node.js + Express) | [`backend/`](backend/README.md) | Karthik |
 | AWS infrastructure and pipeline | not started | Dereck |
 | Database, expiry Lambda, integration | not started | Krishna |
 
