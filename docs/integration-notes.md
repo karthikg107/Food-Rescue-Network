@@ -1,7 +1,8 @@
 # Integration notes: database ↔ API ↔ frontend
 
-Owner: Krishna. Status: **proposal for team agreement** (PRD milestone 1, "Agree on contracts").
-Anything marked **DECIDE** needs a yes from the named owner before we build on it.
+Owner: Krishna. Status: **agreed and implemented** (database: PR #1, frontend: PR #2, API: PR #3).
+The one open item is marked **DECIDE**: it needs a yes from the named owner.
+Wire reference for every endpoint: [`backend/docs/API.md`](../backend/docs/API.md); frontend extras and the backend's answers: [`api-contract.md`](api-contract.md).
 
 ## 1. Decisions taken so far
 
@@ -13,11 +14,11 @@ Anything marked **DECIDE** needs a yes from the named owner before we build on i
 | Time | `TIMESTAMPTZ`, stored UTC; API sends ISO-8601 with `Z`; the frontend shows local time | PRD §12 |
 | Expiry Lambda | Python 3.13 + `pg8000`, signs in with **RDS IAM auth** as DB user `expiry_lambda` | No password stored; works in the VPC without a NAT gateway |
 | ACTIVE ↔ FULLY_RESERVED | Set automatically by a DB trigger from `quantity_available` | The API cannot forget it |
+| Backend | Node.js + Express on EC2, port **8080**, `DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, DB_SSL` (same as `dbtool.py`); password from SSM SecureString `/frn/db/app-password`; its own DB user, not the RDS master user | Agreed by Karthik (PR #3) |
+| MVP identity | `X-Demo-User: <users.id>`, role looked up in `users`, all role checks server-side | Agreed by the team (PR #2, PR #3). Not real authentication: keep the demo environment controlled |
+| Whole-stack check | `scripts/e2e-local.sh` locally (Docker only); the same checks run in GitHub Actions on every PR (PR #5) | Run before merging any schema or contract change |
 
 **DECIDE (Dereck):** create RDS with `--enable-iam-database-authentication` and `--engine postgres`. The DB security group must accept 5432 from the backend EC2 SG; `scripts/expiry/deploy.sh` adds the rule for the Lambda SG itself.
-
-**DECIDE (Karthik):** backend DB env var names. Proposal, same as `dbtool.py`:
-`DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, DB_SSL`. The backend should use its own DB user (not the RDS master user) with the password from SSM Parameter Store `/frn/db/app-password` (SecureString).
 
 ## 2. Status rules
 
@@ -37,7 +38,7 @@ Reservation: `RESERVED → CANCELLED` (recipient, before deadline, if `allow_can
 Browse view (`GET /listings`) = `v_active_listings`: ACTIVE, `quantity_available > 0`, `pickup_end > now()`.
 The view also hides listings that are past deadline but not yet expired, so the browse page is right even between Lambda runs.
 
-## 3. API contract (proposal for Karthik + Ashok)
+## 3. API contract (agreed; implemented in PR #3)
 
 JSON uses camelCase. Timestamps are UTC ISO-8601, e.g. `"2026-12-05T18:30:00Z"`.
 
@@ -76,14 +77,23 @@ JSON uses camelCase. Timestamps are UTC ISO-8601, e.g. `"2026-12-05T18:30:00Z"`.
 | 409 | `LISTING_NOT_ACTIVE` | reserve/edit an expired, cancelled, completed or past-deadline listing |
 | 409 | `CANCELLATION_NOT_ALLOWED` | reservation not RESERVED, past deadline, or listing disallows it |
 | 409 | `QUANTITY_BELOW_RESERVED` | provider edit would drop offered below what's reserved |
+| 409 | `RESERVATION_NOT_OPEN` | handoff (`COLLECTED` / `NO_SHOW`) on a reservation that isn't `RESERVED` |
+| 413 | `PAYLOAD_TOO_LARGE` | request body too large |
 | 500 | `INTERNAL` | anything else (log details server-side, never in the response) |
 
-### Endpoints added to the PRD list (DECIDE: Karthik)
+### Endpoints added to the PRD list (built in PR #3)
 - `PATCH /reservations/{id}` body `{"status":"COLLECTED"|"NO_SHOW"}` (provider of that listing, or admin). Needed for user story 4 ("mark a handoff complete").
 - `GET /locations`: lets the browse filter and the provider form fill their dropdowns.
+- `GET /me/reservations`: the signed-in recipient's reservations with their listings, newest first.
+- `GET /listings?locationId=&availableAt=`: `availableAt` keeps listings whose pickup window is open at that time (`pickup_start <= t < pickup_end`).
+- `DELETE /reservations/{id}` returns `200 { reservation, listing }`.
 
-### Auth for the MVP (DECIDE: team)
-If Cognito isn't ready, the API accepts the header `X-Demo-User: <users.id>` and looks the role up in `users`. Admin endpoints check `role = 'ADMIN'` server-side. The frontend user switcher only lists the seeded demo accounts.
+Behaviour worth knowing:
+- Reserving is recipient-only; an admin gets `403`.
+- `imageUrl`: the DB stores S3 keys only, so the API accepts `https://` links inside the photo bucket (`IMAGE_BASE_URL`) and rejects other links with `400`. Leave photos empty until the bucket exists.
+
+### Identity for the MVP (agreed)
+The API accepts the header `X-Demo-User: <users.id>` and looks the role up in `users`. Admin endpoints check `role = 'ADMIN'` server-side. The frontend user switcher only lists the seeded demo accounts. If Cognito is adopted later, only `backend/src/auth.js` changes.
 
 ## 4. SQL recipes for the API
 
@@ -159,7 +169,7 @@ UPDATE listings SET status = 'COMPLETED'
 ```sql
 SELECT * FROM v_active_listings
  WHERE ($1::bigint IS NULL OR location_id = $1)
-   AND ($2::timestamptz IS NULL OR pickup_end <= $2)
+   AND ($2::timestamptz IS NULL OR (pickup_start <= $2 AND pickup_end > $2))  -- availableAt: window open at t
  ORDER BY pickup_end;
 
 SELECT l.*, COALESCE(json_agg(r ORDER BY r.created_at) FILTER (WHERE r.id IS NOT NULL), '[]') AS reservations
