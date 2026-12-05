@@ -31,14 +31,14 @@ flowchart LR
     user -->|HTTP| s3
     user -->|"REST /api + X-Demo-User"| ec2
     ec2 -->|"SQL as frn_app"| rds
-    ec2 -.->|credentials at start| secrets
+    ec2 -.->|"root-only loader frn-db-env.service<br/>reads the app password"| secrets
     eb -->|invokes| lambda
     lambda -->|"UPDATE listings → EXPIRED<br/>INSERT expiry_runs"| rds
     ec2 -.->|logs| cw
     lambda -.->|expiry_run JSON line| cw
     cw -.->|alarm| sns
     gh -->|"OIDC role: build + upload"| s3
-    gh -->|release archive| art
+    gh -->|"deploy.yml → release.py:<br/>release archive"| art
     art -->|"SSM deploy: migrate, restart, /health"| ec2
 ```
 
@@ -48,7 +48,7 @@ flowchart LR
 |---|---|---|---|
 | CloudFormation stack | VPC, subnets, EC2, RDS, S3 buckets, roles, logs, alarms | `scripts/infra/deploy.sh`, `teardown.sh` | Dereck |
 | S3 website | Serves the React app (`frontend/`) | `frontend/scripts/deploy-frontend.sh` (called by the deploy) | Ashok |
-| EC2: nginx + API | CORS and `/api` proxy; REST API, role checks, atomic reservations | `infra/ec2/setup.sh` installs; `backend/install.sh`, `start.sh` run the API | Dereck (instance), Karthik (API) |
+| EC2: nginx + API | CORS and `/api` proxy; REST API, role checks, atomic reservations | `infra/ec2/setup.sh` installs; `scripts/infra/release.py` deploys through SSM; `backend/install.sh`, `start.sh` run the API | Dereck (instance), Karthik (API) |
 | RDS PostgreSQL | Listings, reservations, users, locations; browse and impact views | Schema: `db/dbtool.py migrate` on every deploy. Demo data: `db/run_as_admin_on_ec2.py seed --yes` | Krishna (instance: Dereck) |
 | Lambda + EventBridge | Marks past-deadline listings `EXPIRED` every 5 minutes; idempotent | `scripts/expiry/deploy.sh` (called by the infra deploy), `schedule.sh`, `invoke.sh`, `logs.sh`, `teardown.sh` | Krishna |
 | IAM | EC2 instance role; GitHub OIDC deploy role; Lambda role with `rds-db:connect` for `expiry_lambda` only | Stack (EC2, deploy role); `scripts/expiry/deploy.sh` (Lambda role) | Dereck / Krishna |

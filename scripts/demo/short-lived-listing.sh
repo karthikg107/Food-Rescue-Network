@@ -7,13 +7,13 @@
 # AWS the database is private and only reachable from the EC2 instance.)
 #
 # Usage:
-#   API=http://<ec2-public-dns>:8080 scripts/demo/short-lived-listing.sh        # deadline in 3 minutes
+#   API=http://<elastic-ip>/api      scripts/demo/short-lived-listing.sh        # AWS (stack output ApiBaseUrl), 3 minutes
 #   API=http://localhost:8080        scripts/demo/short-lived-listing.sh 5      # deadline in 5 minutes
 #
 # Optional: PROVIDER_ID (default 2, North Hall Kitchen), LOCATION_ID (default 1).
 set -euo pipefail
 
-: "${API:?Set API to the backend base URL, e.g. API=http://<ec2-public-dns>:8080}"
+: "${API:?Set API to the backend base URL, the stack output ApiBaseUrl, e.g. API=http://<elastic-ip>/api}"
 MINUTES="${1:-3}"
 PROVIDER_ID="${PROVIDER_ID:-2}"
 LOCATION_ID="${LOCATION_ID:-1}"
