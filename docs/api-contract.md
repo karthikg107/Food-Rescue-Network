@@ -55,3 +55,29 @@ this becomes an upload step that returns an `imageKey`.
 - CORS on the API must allow the S3 site's origin, the methods
   `GET, POST, PATCH, DELETE`, and the headers `Content-Type, X-Demo-User`.
 - The S3 website must use `index.html` as both the index and error document.
+
+## Backend answers (Karthik, PR #3)
+
+All seven requests are implemented as asked. Details are in `backend/docs/API.md`.
+
+| # | Answer |
+|---|---|
+| 1 | Yes. `providerName` on every listing; `recipientName` on reservations. |
+| 2 | Yes. `GET /me/reservations`, newest first. |
+| 3 | Yes. `availableAt` keeps listings whose window is open then (`pickup_start <= t < pickup_end`). The API doesn't support Krishna's `pickup_end <= $2` filter, because nothing uses it. |
+| 4 | Yes. Any `ListingInput` fields and/or `status`, in one request; fields apply first. |
+| 5 | `DELETE /reservations/{id}` returns `200 { reservation, listing }`. |
+| 6 | Yes. `409 RESERVATION_NOT_OPEN`. |
+| 7 | Yes, plus `listingsByStatus`, `listingsTotal` and a `label`. |
+
+Integration-notes items for the backend owner: the `DB_*` variable names, the
+`X-Demo-User` header, `PATCH /reservations/{id}` and `GET /locations` are all
+adopted as proposed. The API listens on port **8080**.
+
+Two things to know:
+
+- **`imageUrl`**: the API stores S3 keys only (integration-notes section 3). So it
+  accepts `https://` links inside the photo bucket (`IMAGE_BASE_URL`) and rejects
+  other links with `400`, with a readable message. Until the bucket exists, leave
+  the photo empty.
+- **Reservations are recipient-only.** That matches the mock; an admin gets 403.

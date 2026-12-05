@@ -11,3 +11,9 @@ lambda/expiry/build/
 *.env
 !*.env.example
 scripts/expiry/expiry.env
+
+# Node (backend)
+node_modules/
+backend/.local-pg/
+*.tgz
+.DS_Store
