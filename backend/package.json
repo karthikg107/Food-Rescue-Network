@@ -9,7 +9,7 @@
     "db:local": "node scripts/local-db.js",
     "db:migrate": "node --env-file-if-exists=.env scripts/migrate.js",
     "db:seed": "node --env-file-if-exists=.env scripts/migrate.js --seed",
-    "test": "node --test --test-concurrency=1 test/"
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.js\""
   },
   "license": "UNLICENSED",
   "type": "commonjs",

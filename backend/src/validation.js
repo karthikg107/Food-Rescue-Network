@@ -36,6 +36,7 @@ const listingCreate = z.strictObject({
   pickup_start: timestamp.optional(),           // defaults to now
   pickup_end: timestamp,
   image_key: imageKey.nullable().optional(),
+  allow_cancellation: z.boolean().default(true), // may recipients cancel before the deadline?
   provider_id: id.optional(),                   // admin only: create on behalf of a provider
 });
 
@@ -47,6 +48,7 @@ const listingPatch = z.strictObject({
   pickup_start: timestamp.optional(),
   pickup_end: timestamp.optional(),
   image_key: imageKey.nullable().optional(),
+  allow_cancellation: z.boolean().optional(),
   status: z.enum(['CANCELLED', 'COMPLETED']).optional(),
 }).refine((b) => Object.keys(b).length > 0, 'Provide at least one field to update.')
   .refine((b) => b.status === undefined || Object.keys(b).length === 1,

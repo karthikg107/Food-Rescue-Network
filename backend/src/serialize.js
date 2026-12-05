@@ -13,7 +13,7 @@ const LISTING_COLUMNS = `
   l.id, l.provider_id, p.display_name AS provider_name,
   l.location_id, loc.name AS location_name, loc.description AS location_description,
   l.title, l.description, l.quantity_offered, l.quantity_available,
-  l.pickup_start, l.pickup_end, l.image_key,
+  l.pickup_start, l.pickup_end, l.image_key, l.allow_cancellation,
   ${EFFECTIVE_STATUS_SQL} AS status,
   l.created_at, l.updated_at`;
 
@@ -41,7 +41,8 @@ function listingToJson(row, config) {
     quantity_reserved: row.quantity_offered - row.quantity_available,
     pickup_start: iso(row.pickup_start),
     pickup_end: iso(row.pickup_end),
-    location: { id: row.location_id, name: row.location_name, description: row.location_description },
+    allow_cancellation: row.allow_cancellation,
+    location: { id: row.location_id, name: row.location_name, description: row.location_description ?? '' },
     provider: { id: row.provider_id, name: row.provider_name },
     image_key: row.image_key,
     image_url: imageUrl(config.imageBaseUrl, row.image_key),

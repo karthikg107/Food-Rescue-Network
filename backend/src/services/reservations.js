@@ -69,13 +69,17 @@ async function cancelReservation(pool, { reservationId, user }) {
     }
 
     const lst = await client.query(
-      'SELECT id, status, pickup_end FROM listings WHERE id = $1 FOR UPDATE', [pre.rows[0].listing_id]);
+      'SELECT id, status, pickup_end, allow_cancellation FROM listings WHERE id = $1 FOR UPDATE',
+      [pre.rows[0].listing_id]);
     const listing = lst.rows[0];
     const resv = await client.query('SELECT * FROM reservations WHERE id = $1 FOR UPDATE', [reservationId]);
     const reservation = resv.rows[0];
 
     if (reservation.status !== 'RESERVED') {
       throw conflict('RESERVATION_NOT_CANCELLABLE', `This reservation is already ${reservation.status}.`);
+    }
+    if (!listing.allow_cancellation && user.role !== 'ADMIN') {
+      throw conflict('CANCELLATION_NOT_ALLOWED', 'The provider does not allow cancelling reservations for this listing.');
     }
     if (listing.pickup_end <= new Date()) {
       throw conflict('PICKUP_DEADLINE_PASSED', 'The pickup deadline has passed; the reservation can no longer be cancelled.');

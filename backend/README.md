@@ -26,9 +26,9 @@ Try it:
 curl localhost:3000/health
 curl localhost:3000/listings
 curl -X POST localhost:3000/listings/1/reservations \
-  -H 'Authorization: Bearer demo-recipient-alex' -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer demo-alex' -H 'Content-Type: application/json' \
   -d '{"quantity": 2}'
-curl localhost:3000/admin/impact -H 'Authorization: Bearer demo-admin-token'
+curl localhost:3000/admin/impact -H 'Authorization: Bearer demo-admin'
 ```
 
 `npm run db:local -- --reset` wipes the local database. `npm run db:seed` resets
@@ -40,9 +40,14 @@ the demo data on whatever database `.env` points at.
 npm test
 ```
 
-The tests run against a real temporary Postgres. They cover the API side of the
-PRD section 14 acceptance checks, including 25 concurrent reservations racing for
+The tests run against a real temporary Postgres, on the shared schema
+(`db/migrations`) and demo seed (`db/seeds/demo_seed.sql`). They cover the API side
+of the PRD section 14 acceptance checks, named after the IDs in
+`docs/demo-checklist.md` (A1–A7), including 25 concurrent reservations racing for
 7 portions (exactly 7 succeed) and log output never containing tokens or bodies.
+
+For the whole stack (DB tool, API, frontend client, expiry Lambda) run
+`scripts/e2e-local.sh` from the repo root; it needs only Docker.
 
 ## Layout
 
@@ -58,7 +63,7 @@ src/
   routes/misc.js       /health /locations /reservations /me /provider /admin
   notifier.js          optional SNS reservation notification
 scripts/
-  migrate.js           applies ../db/migrations, --seed loads ../db/seed/seed.sql
+  migrate.js           applies ../db/migrations (V###__*.sql, shares dbtool.py's history), --seed loads ../db/seeds/demo_seed.sql
   local-db.js          local Postgres for development
 deploy/
   deploy.sh            package -> S3 -> SSM Run Command -> health check

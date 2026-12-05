@@ -40,7 +40,7 @@ function locationsRouter({ pool }) {
   // GET /locations: active pickup locations, for filters and the listing form.
   router.get('/', async (req, res) => {
     const { rows } = await pool.query(
-      'SELECT id, name, description FROM locations WHERE active ORDER BY name');
+      "SELECT id, name, coalesce(description, '') AS description FROM locations WHERE is_active ORDER BY name");
     res.json({ data: rows });
   });
   return router;
@@ -80,6 +80,7 @@ function meRouter({ pool, config }) {
   router.get('/reservations', async (req, res) => {
     const { rows } = await pool.query(
       `SELECT ${LISTING_COLUMNS}, r.quantity, r.id AS reservation_id, r.status AS reservation_status,
+              r.recipient_id,
               r.created_at AS reservation_created_at, r.updated_at AS reservation_updated_at
          FROM reservations r
          JOIN listings l ON l.id = r.listing_id
@@ -94,9 +95,11 @@ function meRouter({ pool, config }) {
     res.json({
       data: rows.map((r) => ({
         id: r.reservation_id,
+        listing_id: r.id,
+        recipient_id: r.recipient_id,
         quantity: r.quantity,
         status: r.reservation_status,
-        can_cancel: r.reservation_status === 'RESERVED' && r.pickup_end > now,
+        can_cancel: r.reservation_status === 'RESERVED' && r.allow_cancellation && r.pickup_end > now,
         created_at: iso(r.reservation_created_at),
         updated_at: iso(r.reservation_updated_at),
         listing: listingToJson(r, config),
@@ -154,34 +157,27 @@ function adminRouter({ pool }) {
   router.use(requireRole('ADMIN'));
 
   // GET /admin/impact: project-wide totals. Demo figures, in portions only.
+  // Reads the shared v_impact_totals view (db/migrations/V002), so the API, the
+  // demo checklist and `dbtool.py impact` always report the same numbers.
   router.get('/impact', async (req, res) => {
-    const { rows: [t] } = await pool.query(`
-      WITH eff AS (
-        SELECT l.*, ${EFFECTIVE_STATUS_SQL} AS eff_status FROM listings l
-      )
-      SELECT
-        (SELECT count(*)                          FROM eff WHERE eff_status <> 'CANCELLED') AS listings,
-        (SELECT coalesce(sum(quantity_offered),0) FROM eff WHERE eff_status <> 'CANCELLED') AS portions_listed,
-        (SELECT coalesce(sum(quantity),0) FROM reservations WHERE status IN ('RESERVED','COLLECTED','NO_SHOW')) AS portions_reserved,
-        (SELECT coalesce(sum(quantity),0) FROM reservations WHERE status = 'COLLECTED') AS portions_collected,
-        (SELECT coalesce(sum(quantity),0) FROM reservations WHERE status = 'NO_SHOW')   AS portions_no_show,
-        (SELECT coalesce(sum(quantity_available),0) FROM eff WHERE eff_status = 'EXPIRED') AS portions_expired_unclaimed
-    `);
-    const { rows: byStatus } = await pool.query(`
-      SELECT ${EFFECTIVE_STATUS_SQL} AS status, count(*) AS count FROM listings l GROUP BY 1`);
-
+    const { rows: [t] } = await pool.query('SELECT * FROM v_impact_totals');
     res.json({
       data: {
         label: 'Demo/project totals (fictional data, counted in portions)',
-        listings: t.listings,
         portions_listed: t.portions_listed,
         portions_reserved: t.portions_reserved,
         portions_collected: t.portions_collected,
         portions_no_show: t.portions_no_show,
-        portions_expired_unclaimed: t.portions_expired_unclaimed,
-        listings_by_status: Object.fromEntries(
-          ['ACTIVE', 'FULLY_RESERVED', 'EXPIRED', 'CANCELLED', 'COMPLETED']
-            .map((s) => [s, byStatus.find((b) => b.status === s)?.count ?? 0])),
+        portions_expired: t.portions_expired,
+        portions_available_now: t.portions_available_now,
+        listings: t.listings_total,
+        listings_by_status: {
+          ACTIVE: t.listings_active,
+          FULLY_RESERVED: t.listings_fully_reserved,
+          EXPIRED: t.listings_expired,
+          CANCELLED: t.listings_cancelled,
+          COMPLETED: t.listings_completed,
+        },
         generated_at: new Date().toISOString(),
       },
     });
