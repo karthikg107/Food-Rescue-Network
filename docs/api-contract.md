@@ -9,9 +9,12 @@ The frontend side lives in `frontend/src/api/types.ts` (shapes) and
 
 ## Already adopted from integration-notes
 
-- Numeric IDs (`BIGINT` → JSON number), camelCase JSON, UTC ISO-8601 timestamps.
-- Demo identity header `X-Demo-User: <users.id>`; the accounts in the switcher
-  are the six seeded users (IDs 1–6).
+- Numeric IDs (`BIGINT` → JSON number), UTC ISO-8601 timestamps.
+- The UI types are camelCase. The API (PR #3) sends snake_case inside
+  `{ "data": … }`; `src/api/httpApi.ts` maps both ways, so pages never see it.
+- Demo sign-in: `Authorization: Bearer <token>`, one public token per seeded
+  account (`DEMO_TOKENS` in `src/auth/demoUsers.ts`, hashes in
+  `db/seeds/demo_seed.sql`). The switcher lists the six seeded users (IDs 1–6).
 - `Listing.allowCancellation`: the Cancel button only shows when it's true.
 - `POST /listings/{id}/reservations` returns `201 { reservation, listing }`.
 - `PATCH /reservations/{id}` with `{ "status": "COLLECTED" | "NO_SHOW" }`.
@@ -21,6 +24,11 @@ The frontend side lives in `frontend/src/api/types.ts` (shapes) and
 - Impact totals as in `v_impact_totals`.
 
 ## Requests for the API (Karthik to confirm)
+
+Status after integration (`krishna/integration`): 1, 2, 4, 5, 6 and 7 are built
+(7 as snake_case, mapped in `httpApi.ts`). 3 maps to `pickup_before` +
+`pickup_after` on the API. Photo URLs are still open: see integration-notes §3,
+"Still open".
 
 | # | Request | Why | If not done |
 |---|---|---|---|
@@ -53,5 +61,6 @@ this becomes an upload step that returns an `imageKey`.
 ## Infrastructure (Dereck)
 
 - CORS on the API must allow the S3 site's origin, the methods
-  `GET, POST, PATCH, DELETE`, and the headers `Content-Type, X-Demo-User`.
+  `GET, POST, PATCH, DELETE`, and the headers `Content-Type, Authorization`
+  (the backend's `CORS_ORIGINS` setting).
 - The S3 website must use `index.html` as both the index and error document.
