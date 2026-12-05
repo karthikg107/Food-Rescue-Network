@@ -1,0 +1,190 @@
+# Checks every pull request (and every push to main) before anything is merged.
+# Nothing here touches AWS: everything runs on the GitHub runner with throwaway
+# databases and demo data.
+#
+#   frontend     lint, type check + build, unit tests
+#   backend      API test suite (its own embedded Postgres)
+#   integration  real Postgres 16 -> db/dbtool.py migrate + seed -> API on :8080
+#                -> frontend HTTP client contract test -> expiry Lambda (A5/A6)
+#                -> impact totals through the API (A7/A7b)
+#
+# The integration job follows docs/demo-checklist.md; the expected numbers come
+# from db/seeds/demo_seed.sql.
+
+name: PR checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '22'
+  PYTHON_VERSION: '3.13'
+
+jobs:
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Lint
+        run: npm run lint
+      - name: Type check and build
+        run: npm run build
+      - name: Unit tests
+        run: npm test
+
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: API tests
+        # Explicit file pattern: `node --test test/` (the npm script) fails on
+        # newer Node versions, which treat a bare folder as a file to run.
+        run: node --test --test-concurrency=1 'test/*.test.js'
+
+  integration:
+    name: Integration (DB + API + frontend client + expiry Lambda)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: foodrescue
+          POSTGRES_USER: foodrescue
+          POSTGRES_PASSWORD: localdev # throwaway, this job only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U foodrescue -d foodrescue"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DB_HOST: localhost
+      DB_PORT: '5432'
+      DB_NAME: foodrescue
+      DB_USER: foodrescue
+      DB_PASSWORD: localdev
+      DB_SSL: disable
+      API: http://localhost:8080
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+      - name: Install Python and Node dependencies
+        run: |
+          pip install -q -r lambda/expiry/requirements.txt
+          (cd backend && npm ci --no-audit --no-fund)
+          (cd frontend && npm ci --no-audit --no-fund)
+
+      - name: Expiry Lambda unit tests
+        run: python lambda/expiry/tests/test_handler.py
+
+      - name: Database migrate (twice; the second run must change nothing) and seed
+        run: |
+          python db/dbtool.py migrate
+          python db/dbtool.py migrate
+          python db/dbtool.py seed --yes
+
+      - name: Start the API
+        working-directory: backend
+        env:
+          PORT: '8080'
+          LOG_LEVEL: warn
+          CORS_ORIGINS: http://localhost:5173
+        run: |
+          nohup node src/server.js > "$RUNNER_TEMP/api.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -fsS "$API/health" > /dev/null 2>&1 && break
+            sleep 1
+          done
+          curl -fsS "$API/health"; echo
+
+      - name: Contract test (frontend HTTP client against the real API)
+        working-directory: frontend
+        env:
+          FRN_API_URL: http://localhost:8080
+        run: npx vitest run src/api/httpApi.contract.test.ts
+
+      - name: 'A5/A6: expiry Lambda expires listing 7 once, then does nothing'
+        run: |
+          python db/dbtool.py seed --yes
+          # The Lambda uses RDS IAM auth on AWS; locally its role gets a throwaway password.
+          python - <<'PY'
+          import os, pg8000.native
+          c = pg8000.native.Connection(user='foodrescue', password=os.environ['DB_PASSWORD'],
+                                       host='localhost', database='foodrescue')
+          c.run("ALTER ROLE expiry_lambda PASSWORD 'lambda-localdev'")
+          PY
+          run_lambda() {
+            (cd lambda/expiry && DB_USER=expiry_lambda DB_PASSWORD=lambda-localdev \
+              python -c 'import json, handler; print(json.dumps(handler.handler({"source": "ci"}, None)))')
+          }
+          first="$(run_lambda)";  echo "first run:  $first"
+          echo "$first"  | grep -q '"expiredListingIds": \[7\]' || { echo "::error::A5: listing 7 was not expired"; exit 1; }
+          second="$(run_lambda)"; echo "second run: $second"
+          echo "$second" | grep -q '"expiredCount": 0' || { echo "::error::A6: second run expired something"; exit 1; }
+          browse="$(curl -fsS "$API/listings")"
+          if echo "$browse" | grep -q '"id":7,'; then echo "::error::A5: listing 7 still in GET /listings"; exit 1; fi
+          python db/dbtool.py check
+
+      - name: 'A7/A7b: impact totals through the API'
+        run: |
+          impact="$(curl -fsS "$API/admin/impact" -H 'X-Demo-User: 1')"
+          echo "$impact"
+          for kv in '"portionsListed":72' '"portionsReserved":27' '"portionsCollected":12' \
+                    '"portionsNoShow":2' '"portionsExpired":20' '"portionsAvailableNow":25'; do
+            echo "$impact" | grep -q "$kv" || { echo "::error::A7: expected $kv"; exit 1; }
+          done
+          code="$(curl -s -o /dev/null -w '%{http_code}' "$API/admin/impact" -H 'X-Demo-User: 4')"
+          [ "$code" = 403 ] || { echo "::error::A7b: a recipient got $code from /admin/impact"; exit 1; }
+
+      - name: API log has no request bodies
+        run: |
+          if grep -q 'Contract-test rice bowls' "$RUNNER_TEMP/api.log"; then
+            echo "::error::The API log contains a request body"; exit 1
+          fi
+
+      - name: Show the API log
+        if: always()
+        run: cat "$RUNNER_TEMP/api.log" || true
